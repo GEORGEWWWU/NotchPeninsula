@@ -1759,7 +1759,7 @@ namespace NotchPeninsula
             // SMTC 是播放器自己的图，最准；先给它 1 秒。1 秒内贴上了就直接放弃在线封面，
             // 贴不上才走网络（网络再失败，UpdateCover 里的 SetAppIcon 会兜底图标）。
             await Task.Delay(1000);
-            if (gen != Volatile.Read(ref _coverGen) || _smtcCoverGen == gen) return;
+            if (gen != Volatile.Read(ref _coverGen) || Volatile.Read(ref _smtcCoverGen) == gen) return;
             if (AlbumArtwork != null) return;
 
             try
@@ -1853,7 +1853,7 @@ namespace NotchPeninsula
                     {
                         appliedHash = hash;
                         appliedAt = DateTime.UtcNow;
-                        _smtcCoverGen = gen;
+                        Volatile.Write(ref _smtcCoverGen, gen);
                         SetThumbnail(bmp, "SMTC");   // 内容变了才换：贴第一张，也纠正「迟到」的残留图
                     }
                 }
