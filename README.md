@@ -3,7 +3,7 @@
 <img src="./NPS_NotchPeninsula-logo.ico" alt="NotchPeninsula" width="180" />
 
 <h1>NotchPeninsula</h1>
-  
+
 <p>专为 Windows 而生的刘海屏/灵动岛组件，极致内存占用与性能</p>
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows\&logoColor=white)
@@ -15,50 +15,48 @@
 ![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)
 
 <p>
-  
+
   <a href="https://nps.georgewu.top/">官方网站</a> &nbsp; | &nbsp;
   <a href="https://github.com/GEORGEWWWU/NotchPeninsula/wiki">进阶玩法</a> &nbsp; | &nbsp;
   <a href="https://github.com/GEORGEWWWU/NotchPeninsula/releases/latest">下载地址</a> &nbsp; | &nbsp;
   想获取最新测试版？加入
   <a href="https://qm.qq.com/cgi-bin/qm/qr?k=i70z7rbl-VWpejQugvlXeARDUjwP7sIW\&jump_from=webapi\&authKey=b6Pj6zLuuCINDhafPJRttePdy3D45vvtWzcZ109LWoWYXkcKo8bNWI7fMhr+yV87" target="\_blank">QQ交流群：1080730621</a>
-  
+
 </p>
 
 <img width="100%" alt="NotchPeninsula 项目展示组件展示" src="https://github.com/user-attachments/assets/88150409-d532-486b-8b92-853aebab1165" />
-<img width="100%" alt="全新液态玻璃 + 实况窗" src="https://github.com/user-attachments/assets/fce46aa3-3abc-47f0-937e-f0b092c32807" />
+<img width="80%" alt="全新沉浸模式" src="https://github.com/user-attachments/assets/c39e91e9-80a6-4273-ba92-486a09b6b744" />
 <img width="100%" alt="NotchPeninsula 封面 1 3 0 效果" src="https://github.com/user-attachments/assets/b80857fa-58a5-4379-8f1c-cf75db704ab1" />
 
 </div>
 
 ## 项目概览
 
-NotchPeninsula 是面向 Win 10/11 的「刘海屏」风格桌面小组件，基于 Win32 + SkiaSharp + NAudio 实现：在桌面顶部生成一条轻量透明悬浮区域，集中承载系统媒体状态、通知消息与音频可视化。
+NotchPeninsula 是面向 Win 10/11 的「刘海屏」桌面小组件，基于 Win32 + SkiaSharp + NAudio：在桌面顶部生成一条轻量透明悬浮区域，集中承载系统媒体、通知与音频可视化。
 
-- 系统媒体播放状态与灵动岛歌词（含译文与逐字歌词）
-- 实时音频频谱，以及时间日期与 CPU / 内存占用
-- Windows Toast 通知与可选提示音
-- 可安装第三方插件的自定义组件
-- 待机模式 / 静默模式、自动隐藏、窗口置顶、鼠标穿透与自动更新检测
-- 首次启动引导向导，常用项一次配好
+- 媒体状态、歌词（译文 / 逐字）与实时频谱
+- Windows Toast 通知（缩略 / 紧凑 / 完整三档）与提示音
+- 待机 / 静默模式、自动隐藏、置顶、鼠标穿透、自动更新
+- 可安装第三方 DLL 插件，支持组件、详情页、提醒与自定义窗口
 - MSP 接入（实验性）：外部程序可弹通知、查询并控制媒体
+- 首次启动引导向导，常用项一次配好
 
 ## 功能特性
 
 | 模块 | 说明 |
 | --- | --- |
-| **媒体控制** | 自动接管系统媒体会话（浏览器 / 网易云 / QQ 音乐 / 酷狗 / Spotify 等），支持播放暂停、上下曲与拖动时间轴；音乐模式联网取歌词封面，视频模式不联网 |
-| **实况窗（Live Window）** | 主岛左侧的圆形进度气泡；媒体可收进实况窗（封面旋转、进度环），左右键从气泡展开原有面板。插件也能注册，在「设置 → 实况窗管理」逐个开关 |
-| **歌词** | 支持**译文**与**逐字歌词**，岛体宽度随歌词自适应；展开面板里超长歌词会横向滚动（正在唱的字停在左侧 40%，译文匀速滚到底）。接入 Just Solo LyricServer 可拿到带时间轴歌词与服务端频谱，获取顺序见下文 |
-| **实时音频可视化** | WASAPI Loopback 捕获系统输出，分析为 5 组频段并平滑渲染；未播放媒体时保留音量动态效果，自动跟随系统默认输出设备 |
-| **Windows 通知** | 监听 Toast 通知，**缩略 / 紧凑 / 完整**三档呈现，可整体关闭；图标自动取应用自身 logo，点击通知可唤回应用；可选消息提示音 |
-| **时间日期与硬件监测** | 内置时间日期与 CPU / 内存占用监测，在**显示设置**中统一控制显示与排序 |
-| **全局快捷键** | 媒体五动作、「唤出 / 隐藏灵动岛」与「切换静默模式」各绑一组全局热键；按键需搭配 Ctrl / Alt / Shift / Win，被占用时会说明。**出厂全部关闭**；录制期间自动挂起已注册热键 |
-| **插件系统** | 插件 DLL 放进程序同级 `plugins` 目录即自动加载；开放组件、详情页、定时刷新、提醒、自定义窗口五类扩展点，窗口与详情页支持双向文件拖放与双击 / 右键透传，并支持 **AutoWidth**（宽度由宿主测量分配，老插件零改动）。可[暴露成 MSP 工具与信号](https://github.com/GEORGEWWWU/NotchPeninsula/wiki/MSP-%E6%8E%A5%E5%85%A5%E6%96%87%E6%A1%A3)，详见[开发文档](./NPS_PluginsAPI.md) |
-| **外观与个性化** | 主题（深色 / 浅色 / 跟随系统）、背景材质（实体 / 亚克力 / 液态玻璃）、不透明度、刘海样式、底部圆角、各状态尺寸与全局 DPI 缩放；字体可整体替换；窗口置顶、鼠标穿透、多显示器指定 |
-| **自动隐藏** | 焦点离开 / 暂停播放 / 全屏应用三种模式可自由组合；**穿透模式下同样生效**（隐藏后点屏幕顶部细边或用托盘菜单唤回）；通知、展开面板、插件详情页期间不隐藏 |
-| **待机 / 静默** | 待机：收成小胶囊，内容为时间 / 空白 / 折叠媒体控制，可双击空白进出；静默：平时完全隐藏，只有插件上报**重要信息**时才从屏幕中间弹出来，信息结束即消失，可绑快捷键在「静默 ↔ 之前的模式」间切换 |
-| **MSP 接入（实验性）** | 把灵动岛注册为本机 MSP 节点 `notchpeninsula`：外部程序可 ping、弹通知、查询媒体状态、控制播放，[详见MSP文档](https://github.com/GEORGEWWWU/NotchPeninsula/wiki/MSP-%E6%8E%A5%E5%85%A5%E6%96%87%E6%A1%A3) |
-| **交互** | 双击封面切回正在播放的应用（默认关闭，可在交互设置开启）；岛内右键按区域直达对应设置页；托盘菜单快捷控制 |
+| **媒体控制** | 自动接管系统媒体会话，播放暂停 / 上下曲 / 拖动时间轴；音乐模式联网取歌词与封面，视频模式不联网；频谱颜色跟随封面取色（无封面时按背景明暗取色） |
+| **实况窗** | 主岛左侧的圆形进度气泡，媒体可收进实况窗（封面旋转 + 进度环）；插件也能注册，在「实况窗管理」逐个开关 |
+| **沉浸模式** | 专辑封面作为岛体背景：主岛折叠态、展开面板、实况窗详情页与通知期间都生效 |
+| **歌词** | 支持译文与逐字歌词，岛宽随歌词自适应，展开面板内超长歌词横向滚动；可接 Just Solo LyricServer 获取时间轴与服务端频谱 |
+| **音频可视化** | WASAPI Loopback 捕获系统输出，5 组频段平滑渲染，跟随系统默认输出设备 |
+| **通知** | 监听 Toast 通知，图标自动取应用 logo，点击唤回应用，可选提示音 |
+| **时间 / 硬件** | 时间日期与 CPU / 内存占用，在「显示内容」里勾选排序 |
+| **全局快捷键** | 媒体五动作、唤出 / 隐藏、切换静默模式；出厂全部关闭，录制期间自动挂起已注册热键 |
+| **插件系统** | DLL 放入 `plugins` 即自动加载；开放组件、详情页、定时刷新、提醒、自定义窗口五类扩展点，支持文件拖放与 AutoWidth，详见[开发文档](./NPS_PluginsAPI.md) |
+| **外观** | 深色 / 浅色 / 跟随系统，实体 / 亚克力 / 液态玻璃，不透明度、刘海样式、圆角、尺寸、DPI 缩放、字体替换、多显示器 |
+| **自动隐藏 / 静默** | 焦点离开 / 暂停 / 全屏三种模式自由组合；静默模式下只有插件上报重要信息时才弹出，信息结束即隐藏；折叠态媒体支持右键展开（双击封面仍跳转应用） |
+| **MSP（实验性）** | 注册为本机 MSP 节点 `notchpeninsula`，可 ping、弹通知、查询与控制媒体，[详见文档](https://github.com/GEORGEWWWU/NotchPeninsula/wiki/MSP-%E6%8E%A5%E5%85%A5%E6%96%87%E6%A1%A3) |
 
 ### 歌词 / 译文 / 封面获取顺序
 
@@ -75,7 +73,7 @@ NotchPeninsula 是面向 Win 10/11 的「刘海屏」风格桌面小组件，基
 - **译文**：落月 API（QQ 音乐） → QQ 音乐官方歌词 → 落月 API（网易云） → 网易云
 - **封面**：落月 API（QQ 音乐） → 落月 API（网易云） → 网易云官方 → QQ 音乐（直连兜底） → 该程序自身的应用图标
 
-> **「会话自带的封面」对所有播放器都会尝试**；仅当**网络封面**（按歌名 / 歌手精确匹配）成功取得时才会覆盖它。
+> **封面优先级**：SMTC 会话缩略图 → 在线封面（按歌名 / 歌手精确匹配）→ 应用图标。SMTC 先给 1 秒，1 秒内没等到才走在线封面；在线封面失败才用图标。沉浸背景与频谱取色只用前两者，不用图标。
 >
 > **视频模式**不联网；**PotPlayer 放视频时**缩略图是画面截图而非封面，跳过会话缩略图直接用应用图标。
 >
@@ -87,45 +85,31 @@ NotchPeninsula 是面向 Win 10/11 的「刘海屏」风格桌面小组件，基
 
 ### 启动
 
-在 Windows 上直接运行编译后的程序即可，程序会驻留托盘区，界面默认显示在屏幕顶部中央。
-
-**首次启动**会先跑一遍横版引导向导：主题配色 / 背景材质 / 目标显示器 / 显示模式 / 开机自启一次配好，与设置窗口写同一份配置；向导内异常会立刻放弃引导、照常进入（不挡启动）。
+直接运行程序，驻留托盘，界面默认在屏幕顶部中央。首次启动会先跑横版引导向导（主题、材质、目标显示器、显示模式、开机自启），异常时自动跳过，不挡启动。
 
 > [!TIP]
-> 想再跑一遍引导向导：删掉注册表 `HKEY_CURRENT_USER\SOFTWARE\NotchPeninsula` 下的 `OnboardedVersion` 值即可。
-> **别删整个键**——那样会连你的全部设置一起丢掉。
+> 想重跑引导：删除注册表 `HKEY_CURRENT_USER\SOFTWARE\NotchPeninsula` 下的 `OnboardedVersion` 值即可。**别删整个键**，那会丢掉全部设置。
 
 ### 设置入口
 
-右键托盘图标：**打开设置 / 唤回灵动岛 / 开机自启 / 退出**。设置窗口按左侧导航分为 8～10 个页签。**静默模式设置**在进入静默模式或启用「切换静默模式」快捷键时显示。**实况窗管理**在有实况窗活动时显示，也会为已调用实况窗且仍处于加载状态的插件保留入口。
+右键托盘图标：打开设置 / 唤回灵动岛 / 开机自启 / 退出。设置窗口按左侧导航分 8～10 个页签（静默模式设置、实况窗管理按状态出现）：
 
-- **个性化中心** —— 可选黑、白或系统主题，切换实体、亚克力和液态玻璃，调整折叠态高度、底部圆角、通知尺寸和视觉比例。液态玻璃使用桌面抓屏背板，可调模糊、折射、高光、厚度、色调、刷新周期和前景帧率。帧率「自动」在空闲时用 30 FPS，动态时用 60 FPS。
-- **通用设置** —— 开机自启、窗口置顶、系统消息通知与提示音、**MSP 接入（实验性）**、灵动岛字体
-- **显示设置** —— 显示形态（刘海 / 灵动岛）、目标显示器、显示模式（待机 / 普通 / 静默）、待机内容 / 静默模式设置、**显示内容**（勾选并排序）
-- **实况窗管理** —— 控制哪些插件可以使用主岛左侧的实况窗（插件逐个开关，**默认全部启用**；关掉后该插件的内容只留在主岛，不会出现左侧气泡）。「媒体」一行只做状态提示，开关在「媒体设置」里（媒体实况窗**默认关闭**）
-- **静默模式设置** —— 静默模式说明与「去切换」入口、消息通知与媒体是否算重要信息、插件的重要信息清单（勾选 + 排序）。只在静默模式里、或开过「切换静默模式」快捷键时出现在侧栏
-- **媒体设置** —— 媒体控制、目标媒体平台与匹配方式、**使用实况窗展示媒体**、歌词与译文、逐字歌词、歌词延迟补偿、**全局快捷键**
-- **交互设置** —— 自动隐藏、媒体交互方式、双击封面跳转应用、鼠标穿透、**唤出灵动岛快捷键**、**切换静默模式快捷键**
-- **我的插件** —— 导入 / 启用 / 禁用 / 热重载 / 卸载插件（二次确认）、打开插件目录、拖入 DLL / ZIP 直接安装（**在设置窗任意页面拖入会自动跳到本页**；导入只接受 `.dll` / `.zip`）
-- **插件市场** —— 按分类（全部插件 / 主题外观 / 媒体增强 / 效率工具 / 开发者）浏览，搜索与「只看已安装」筛选，排序（最热 / 评分 / 最新 / 名称，默认最热，官方插件恒置顶），下载 / 更新 / 重装 / 卸载（二次确认）；插件声明的最低 NPS 版本高于当前版本时，单个下载 / 更新前会弹窗提示确认，**一键更新会跳过这类插件**；存在可更新插件时列表底部出现**「一键更新全部插件」**（逐个排队安装、显示进度），侧栏「插件市场」右上角的黄色角标同步显示待更新数（超过 9 显示 9+）
-- **关于软件** —— 版本信息与相关链接（检测更新 / 项目仓库 / 开发者）
+- **个性化中心**：主题、材质、折叠态高度、圆角、通知尺寸、视觉比例；液态玻璃可调模糊、折射、高光、厚度、色调、刷新周期与前景帧率（档位只决定动态帧率，空闲统一封顶 30 FPS，完全不可见 15 FPS）。
+- **通用设置**：开机自启、窗口置顶、系统通知与提示音、MSP 接入、灵动岛字体。
+- **显示设置**：显示形态、目标显示器、显示模式、待机内容 / 静默设置、显示内容（勾选排序）。
+- **实况窗管理**：逐插件开关（默认全部启用；关闭后内容只留在主岛）；「媒体」一行只作状态提示，开关在媒体设置里（媒体实况窗默认关闭）。
+- **静默模式设置**：切换入口、通知 / 媒体是否算重要信息、插件重要信息清单。
+- **媒体设置**：媒体控制、目标平台与匹配方式、使用实况窗展示媒体、歌词 / 译文 / 逐字、延迟补偿、全局快捷键。
+- **交互设置**：自动隐藏、媒体交互方式、双击封面跳转、鼠标穿透、唤出与静默快捷键。
+- **我的插件**：导入 / 启用 / 禁用 / 热重载 / 卸载，支持拖入 DLL / ZIP 安装（设置窗任意页面拖入会自动跳到本页）。
+- **插件市场**：分类、搜索、只看已安装、排序、下载 / 更新 / 卸载；存在更新时支持一键更新全部，并在侧栏显示待更新角标。
+- **关于软件**：版本信息与相关链接。
 
-> 插件导入或安装失败时会弹窗提示：**请确认已使用最新版 NPS，可前往 QQ 群下载最新版本**
-> （绝大多数失败原因都是插件按新版宿主 API 编译、宿主还旧）。成功导入 / 安装 / 卸载不再刷状态行提示，
-> 结果直接体现在列表里；失败的具体原因仍会在状态行标红。
->
-> 「媒体交互方式」是折叠态媒体区的**展开功能总闸**，同时决定展开入口：
-> 开启后左键留给双击跳转、展开走**右键**；关闭则左键单击展开。
+> 「媒体交互方式」是折叠态媒体区的展开总闸：开启后左键留给双击跳转、右键展开；关闭则左键单击展开。
 
 ### 权限要求
 
-由于项目使用了 Windows 通知监听能力，首次运行时可能需要允许此应用访问通知：
-
-- 设置 → 隐私和安全性 → 通知
-- 打开对应权限开关
-
-> [!IMPORTANT]
-> 如果关闭了通知权限，Toast 监听将无法正常显示消息。
+项目使用 Windows 通知监听，首次运行可能需要在「设置 → 隐私和安全性 → 通知」中允许本应用访问通知；关闭后 Toast 监听将无法显示消息。
 
 ## 开发动态
 
@@ -178,91 +162,116 @@ NotchPeninsula 是面向 Win 10/11 的「刘海屏」风格桌面小组件，基
 
 ```text
 NotchPeninsula/
-├── Core/                              # 程序骨架与系统底层
-│   ├── Program.cs                     # 程序入口，单例启动与配置读写
-│   ├── NotchWindow.cs                 # 主窗口逻辑、动画、托盘、消息队列调度
-│   ├── LiveWindowHost.cs              # 实况窗宿主：注册、布局、动画、命中、右键展开态
-│   ├── MediaLiveWindow.cs             # 内置媒体实况窗：3 秒预览 → 收进左侧、封面旋转
-│   ├── NotchWindow.Acrylic.cs         # 原生背板同步及 Windows 10 亚克力兼容路径
-│   ├── Win32.cs                       # Win32 API 封装
-│   ├── HotkeyText.cs                  # 快捷键键名格式化与合法性校验（三组全局热键共用）
-│   ├── IslandHotkey.cs                # 「隐藏 / 唤出灵动岛」全局快捷键（单键位）
-│   ├── SilentHotkey.cs                # 「切换静默模式」全局快捷键（单键位，出厂未绑定）
-│   ├── SilentMode.cs                  # 静默模式的重要信息登记表 + 显示模式三态枚举
-│   ├── SystemSettingManager.cs        # 系统音量控制
-│   ├── brightness.cs                  # 屏幕亮度控制
-│   ├── IslandBackdrop.cs              # Windows 10 亚克力的 GDI 兼容背板
-│   ├── NativeAcrylic.cs               # Windows Composition 宿主及岛体轮廓裁切
-│   ├── DxgiBackdrop.cs                # 液态玻璃的 DXGI 桌面采集
-│   ├── IslandDropTarget.cs            # 岛体 OLE 拖入目标（让插件详情页也能接文件拖放）
-│   ├── DataResources.cs               # data\ 内置资源解析（磁盘优先、嵌入兜底）
-│   ├── UpdateManager.cs               # GitHub 版本检测与更新弹窗
-│   └── Logger.cs                      # 日志
-├── Render/                            # 渲染与字体
-│   ├── Renderer.cs                    # 岛体渲染主流程：尺寸/主题/模式参数 + Draw() 主流程
-│   ├── Renderer.Layout.cs             # 岛体内容布局：按「显示内容」顺序表混排 / 穿透唤醒按钮
-│   ├── Renderer.Plugin.cs             # 插件行绘制与详情页（命中、预算、顺序表）
-│   ├── Renderer.Toast.cs              # 通知 Toast 绘制
-│   ├── Renderer.Media.cs              # 媒体/歌词/逐字/时间轴/硬件统计
-│   ├── Renderer.MediaWidget.cs        # 媒体控制模块绘制：折叠态内联行、展开面板、歌词与按钮
-│   ├── Renderer.MediaFloatingPanel.cs # 实况窗里复用原有媒体展开面板的浮层桥
-│   ├── LiveWindowRenderer.cs          # 实况窗绘制：气泡/进度环/细胞分裂/展开面板
-│   ├── Renderer.Paint.cs              # 画笔池、字体、矢量路径与图标资源
-│   ├── GlassMaterial.cs               # 液态玻璃色调、高光与前景帧率设置
-│   ├── FontConfig.cs                  # 灵动岛字体统一配置中心
-│   └── LyricsFont.cs                  # 歌词字体
-├── Media/                             # 媒体、音频与歌词
-│   ├── MediaController.cs             # 媒体会话识别、歌词 / 译文 / 封面获取与逐字歌词
-│   ├── MediaLogoProvider.cs           # 媒体平台身份判定（AUMID 关键字归类）
-│   ├── SessionValidity.cs             # 僵尸会话判定（客户端关掉视频却不注销 SMTC 时判它失效）
-│   ├── AppIconProvider.cs             # 按会话 AUMID 取应用自身图标（视频模式封面 / 音乐模式兜底）
-│   ├── MediaAppLauncher.cs            # 双击媒体控制 → 跳回对应应用（窗口激活 + AUMID 兜底）
-│   ├── MediaHotkey.cs                 # 全局快捷键：注册 / 注销、键位持久化、录制期挂起
-│   ├── JustSoloLyricClient.cs         # Just Solo LyricServer 歌词客户端
-│   ├── AudioAnalyzer.cs               # WASAPI Loopback 音频频谱分析
-│   ├── Audio.cs                       # NAudio 音频底层适配
-│   ├── ToastSoundConfig.cs            # 通知提示音配置与校验（动态扫描 data\sound）
-│   └── ToastSoundPlayer.cs            # 通知提示音播放队列
-├── UI/                                # 自绘窗口
-│   ├── ConsoleWindow.cs               # 设置窗口：状态字段、构造、窗口生命周期、消息泵、渲染主流程
-│   ├── ConsoleWindow.Render.cs        # 设置窗口绘制：侧边栏、各页签、下拉浮层与控件绘制
-│   ├── ConsoleWindow.WndProc.cs       # 设置窗口悬停命中（整窗热区）
-│   ├── ConsoleWindow.Click.cs         # 设置窗口点击分派（顺序敏感的 if/else 链）
-│   ├── ConsoleWindow.Backdrop.cs      # 亚克力/云母材质与窗口壳（材质窗、圆角、最小化）
-│   ├── ConsoleWindow.Plugin.cs        # 我的插件页与设置项辅助逻辑
-│   ├── ConsoleWindow.PluginDrop.cs    # 我的插件页：把 DLL / ZIP 直接拖进来即导入
-│   ├── ConsoleWindow.Market.cs        # 插件市场：API 拉取、分类/搜索过滤、下载安装、详情
-│   ├── ConsoleWindow.Settings.cs      # 尺寸/通知内容/字体等设置项的读写
-│   ├── ConsoleWindow.Paint.cs         # 设置窗口画笔池
-│   ├── OnboardingWindow.cs            # 首次启动引导向导（独立 STA 线程 + 看门狗，写同一份设置）
-│   └── TrayMenuWindow.cs              # 托盘菜单
-├── Notify/                            # 消息通知通道
-│   ├── Toast.cs                       # 系统 Toast 监听 + 本地 HTTP 推送接口
-│   ├── ToastIconProvider.cs           # 通知图标解析（内置别名 / 链接 / base64 / 本地路径）
-│   └── AppActivator.cs                # 通过 AUMID 激活应用
-├── Plugin/                            # 插件系统
-│   ├── PluginApi.cs                   # 插件 API 契约（接口与数据模型，只定义不实现）
-│   ├── LiveWindowApi.cs               # 实况窗注册契约（ILiveWindow / LiveWindowVisual / 默认三行文字）
-│   ├── PluginLoader.cs                # 插件来源发现（扫描 plugins 目录与 plugin.json）
-│   ├── PluginManager.cs               # 插件生命周期：加载 / 卸载 / 热重载 / 启用禁用 / 影子拷贝
-│   ├── PluginHost.cs                  # 宿主能力实现：注册表、刷新调度、详情页、设置持久化、内置内容伪 Id
-│   ├── PluginWindow.cs                # 插件自有窗口（分层窗口 + SkiaSharp + 鼠标键盘 + 文件拖放）
-│   ├── WidgetLayout.cs                # 布局引擎：测量 → 排列 → 产出 rect 快照
-│   ├── DropPayload.cs                 # 从 OLE IDataObject 读出拖入的文件路径
-│   └── PluginDataBridge.cs            # 插件只读数据桥（媒体状态快照 / 系统通知 → 插件）
-├── Msp/                               # MSP（Model Sensing Protocol）原生接入
-│   └── MspNotchBridge.cs              # 把灵动岛暴露为本机 MSP 节点（被调用 + 广播 + 订阅对端通知）
-├── data/image/                        # 通知内置图标（qq / windows）
-├── data/sound/                        # 内置提示音（*.wav + sound.json 显示名覆盖）
-├── NPS_PluginsAPI.md                  # 插件开发文档
-├── build.ps1                          # 一键发布为单文件 exe
-├── NPS_NotchPeninsula-logo.ico        # 应用图标
-├── NotchPeninsula.csproj              # .NET 项目配置
-├── NotchPeninsula.slnx                # 解决方案文件
-├── msvcp140.dll                       # VC++ 运行库（随程序分发）
-├── vcruntime140.dll                   # VC++ 运行库（随程序分发）
-├── LICENSE                            # Apache 2.0
-└── README.md                          # 项目说明
+├── Core/                                 # 程序骨架与系统底层
+│   ├── Program.cs                        # 程序入口，单例启动与配置读写
+│   ├── NotchWindow.cs                    # 主窗口逻辑、动画、托盘、消息队列调度
+│   ├── LiveWindowHost.cs                 # 实况窗宿主：注册、布局、动画、命中、右键展开态
+│   ├── MediaLiveWindow.cs                # 内置媒体实况窗：3 秒预览 → 收进左侧、封面旋转
+│   ├── NotchWindow.Acrylic.cs            # 原生背板同步及 Windows 10 亚克力兼容路径
+│   ├── Win32.cs                          # Win32 API 封装
+│   ├── HotkeyText.cs                     # 快捷键键名格式化与合法性校验（三组全局热键共用）
+│   ├── IslandHotkey.cs                   # 「隐藏 / 唤出灵动岛」全局快捷键（单键位）
+│   ├── SilentHotkey.cs                   # 「切换静默模式」全局快捷键（单键位，出厂未绑定）
+│   ├── SilentMode.cs                     # 静默模式的重要信息登记表 + 显示模式三态枚举
+│   ├── SystemSettingManager.cs           # 系统音量控制
+│   ├── brightness.cs                     # 屏幕亮度控制
+│   ├── IslandBackdrop.cs                 # Windows 10 亚克力的 GDI 兼容背板
+│   ├── NativeAcrylic.cs                  # Windows Composition 宿主及岛体轮廓裁切
+│   ├── DxgiBackdrop.cs                   # 液态玻璃的 DXGI 桌面采集
+│   ├── IslandDropTarget.cs               # 岛体 OLE 拖入目标（让插件详情页也能接文件拖放）
+│   ├── DataResources.cs                  # data\ 内置资源解析（磁盘优先、嵌入兜底）
+│   ├── UpdateManager.cs                  # GitHub 版本检测与更新弹窗
+│   ├── AcrylicClipGeometry.cs            # 原生亚克力的 D2D 轮廓几何
+│   ├── AppIdentity.cs                    # 应用身份与图标资源
+│   ├── Diagnostics.cs                    # 崩溃留档与诊断包导出
+│   ├── KeyboardCapture.cs                # 快捷键录制的低级键盘钩子
+│   ├── LiveWindowDemo.cs                 # 实况窗演示数据源
+│   ├── MonitorIdentity.cs                # 显示器硬件 ID 解析（按物理屏记忆目标）
+│   ├── RuntimeCache.cs                   # 单文件解包路径缓存
+│   └── Logger.cs                         # 日志
+├── Render/                               # 渲染与字体
+│   ├── Renderer.cs                       # 岛体渲染主流程：尺寸/主题/模式参数 + Draw() 主流程
+│   ├── Renderer.Layout.cs                # 岛体内容布局：按「显示内容」顺序表混排 / 穿透唤醒按钮
+│   ├── Renderer.Plugin.cs                # 插件行绘制与详情页（命中、预算、顺序表）
+│   ├── Renderer.Toast.cs                 # 通知 Toast 绘制
+│   ├── Renderer.Media.cs                 # 媒体/歌词/逐字/时间轴/硬件统计
+│   ├── Renderer.MediaWidget.cs           # 媒体控制模块绘制：折叠态内联行、展开面板、歌词与按钮
+│   ├── Renderer.MediaFloatingPanel.cs    # 实况窗里复用原有媒体展开面板的浮层桥
+│   ├── LiveWindowRenderer.cs             # 实况窗绘制：气泡/进度环/细胞分裂/展开面板
+│   ├── Renderer.Paint.cs                 # 画笔池、字体、矢量路径与图标资源
+│   ├── GlassMaterial.cs                  # 液态玻璃色调、高光与前景帧率设置
+│   ├── FontConfig.cs                     # 灵动岛字体统一配置中心
+│   ├── IslandOutline.cs                  # 刘海 / 灵动岛轮廓几何
+│   ├── LiquidGlass.cs                    # 液态玻璃折射合成（纯 C# + SkiaSharp）
+│   ├── Renderer.ImmersiveArtwork.cs      # 沉浸封面的模糊底图与缓存
+│   ├── Renderer.MediaRhythm.cs           # 律动背景、封面调色板与频谱强调色
+│   ├── Renderer.ToastFont.cs             # 通知字号档位
+│   └── LyricsFont.cs                     # 歌词字体
+├── Media/                                # 媒体、音频与歌词
+│   ├── MediaController.cs                # 媒体会话识别、歌词 / 译文 / 封面获取与逐字歌词
+│   ├── MediaLogoProvider.cs              # 媒体平台身份判定（AUMID 关键字归类）
+│   ├── SessionValidity.cs                # 僵尸会话判定（客户端关掉视频却不注销 SMTC 时判它失效）
+│   ├── AppIconProvider.cs                # 按会话 AUMID 取应用自身图标（视频模式封面 / 音乐模式兜底）
+│   ├── MediaAppLauncher.cs               # 双击媒体控制 → 跳回对应应用（窗口激活 + AUMID 兜底）
+│   ├── MediaHotkey.cs                    # 全局快捷键：注册 / 注销、键位持久化、录制期挂起
+│   ├── JustSoloLyricClient.cs            # Just Solo LyricServer 歌词客户端
+│   ├── AudioAnalyzer.cs                  # WASAPI Loopback 音频频谱分析
+│   ├── Audio.cs                          # NAudio 音频底层适配
+│   ├── ToastSoundConfig.cs               # 通知提示音配置与校验（动态扫描 data\sound）
+│   ├── MediaController.ExternalSource.cs # 外部媒体源（插件提供时间轴）接入
+│   └── ToastSoundPlayer.cs               # 通知提示音播放队列
+├── UI/                                   # 自绘窗口
+│   ├── ConsoleWindow.cs                  # 设置窗口：状态字段、构造、窗口生命周期、消息泵、渲染主流程
+│   ├── ConsoleWindow.Render.cs           # 设置窗口绘制：侧边栏、各页签、下拉浮层与控件绘制
+│   ├── ConsoleWindow.WndProc.cs          # 设置窗口悬停命中（整窗热区）
+│   ├── ConsoleWindow.Click.cs            # 设置窗口点击分派（顺序敏感的 if/else 链）
+│   ├── ConsoleWindow.Backdrop.cs         # 亚克力/云母材质与窗口壳（材质窗、圆角、最小化）
+│   ├── ConsoleWindow.Plugin.cs           # 我的插件页与设置项辅助逻辑
+│   ├── ConsoleWindow.PluginDrop.cs       # 我的插件页：把 DLL / ZIP 直接拖进来即导入
+│   ├── ConsoleWindow.Market.cs           # 插件市场：API 拉取、分类/搜索过滤、下载安装、详情
+│   ├── ConsoleWindow.Settings.cs         # 尺寸/通知内容/字体等设置项的读写
+│   ├── ConsoleWindow.Paint.cs            # 设置窗口画笔池
+│   ├── OnboardingWindow.cs               # 首次启动引导向导（独立 STA 线程 + 看门狗，写同一份设置）
+│   ├── ConsoleWindow.Controls.cs         # 设置窗控件绘制（按钮 / 下拉 / 输入）
+│   ├── ConsoleWindow.DisplayDrag.cs      # 显示模式拖拽排序
+│   ├── ConsoleWindow.PluginLayout.cs     # 我的插件 / 市场页布局
+│   ├── ConsoleWindow.PluginSettings.cs   # 插件设置子页
+│   ├── ConsoleWindow.Sidebar.cs          # 侧栏折叠与动画
+│   ├── ConsoleWindow.Size.cs             # 设置窗尺寸与等比缩放
+│   ├── ConsoleWindow.StyleGlass.cs       # 刘海样式页的迷你岛体预览
+│   └── TrayMenuWindow.cs                 # 托盘菜单
+├── Notify/                               # 消息通知通道
+│   ├── Toast.cs                          # 系统 Toast 监听 + 本地 HTTP 推送接口
+│   ├── ToastIconProvider.cs              # 通知图标解析（内置别名 / 链接 / base64 / 本地路径）
+│   ├── ToastAvatarProbe.cs               # 从通知库取 QQ 等头像
+│   └── AppActivator.cs                   # 通过 AUMID 激活应用
+├── Plugin/                               # 插件系统
+│   ├── PluginApi.cs                      # 插件 API 契约（接口与数据模型，只定义不实现）
+│   ├── LiveWindowApi.cs                  # 实况窗注册契约（ILiveWindow / LiveWindowVisual / 默认三行文字）
+│   ├── PluginLoader.cs                   # 插件来源发现（扫描 plugins 目录与 plugin.json）
+│   ├── PluginManager.cs                  # 插件生命周期：加载 / 卸载 / 热重载 / 启用禁用 / 影子拷贝
+│   ├── PluginHost.cs                     # 宿主能力实现：注册表、刷新调度、详情页、设置持久化、内置内容伪 Id
+│   ├── PluginWindow.cs                   # 插件自有窗口（分层窗口 + SkiaSharp + 鼠标键盘 + 文件拖放）
+│   ├── WidgetLayout.cs                   # 布局引擎：测量 → 排列 → 产出 rect 快照
+│   ├── DropPayload.cs                    # 从 OLE IDataObject 读出拖入的文件路径
+│   ├── MediaSessionSource.cs             # 插件实现的自定义媒体会话源
+│   ├── PluginTone.cs                     # 插件内容逐元素明暗自适应
+│   ├── WidgetKit.cs                      # AutoWidth 布局盒子与组件辅助
+│   └── PluginDataBridge.cs               # 插件只读数据桥（媒体状态快照 / 系统通知 → 插件）
+├── Msp/                                  # MSP（Model Sensing Protocol）原生接入
+│   ├── MspNotchBridge.cs                 # 把灵动岛暴露为本机 MSP 节点（被调用 + 广播 + 订阅对端通知）
+│   └── MspPluginRegistry.cs              # 插件 MSP 工具 / 信号登记
+├── data/image/                           # 通知内置图标（qq / windows）
+├── data/sound/                           # 内置提示音（*.wav + sound.json 显示名覆盖）
+├── NPS_PluginsAPI.md                     # 插件开发文档
+├── build.ps1                             # 一键发布为单文件 exe
+├── NPS_NotchPeninsula-logo.ico           # 应用图标
+├── NotchPeninsula.csproj                 # .NET 项目配置
+├── NotchPeninsula.slnx                   # 解决方案文件
+├── msvcp140.dll                          # VC++ 运行库（随程序分发）
+├── vcruntime140.dll                      # VC++ 运行库（随程序分发）
+├── LICENSE                               # Apache 2.0
+└── README.md                             # 项目说明
 ```
 
 > 目录只是物理分类，**所有源码仍在 `namespace NotchPeninsula` 下**（C# 命名空间与文件夹无关）。
@@ -270,44 +279,32 @@ NotchPeninsula/
 
 ## 构建与运行
 
-**环境要求**：Windows 10 / 11（Win7不做专门适配/测试，可能存在兼容性问题），.NET 10 SDK。
-**原生亚克力支持**：Windows 11。
-
-### .NET 原生命令：
+**环境**：Windows 10 / 11（Win7 未适配），.NET 10 SDK；原生亚克力需要 Windows 11。
 
 ```bash
-dotnet restore                                                 # 恢复依赖
-dotnet build -c Release                                        # 本地构建
-dotnet publish -c Release -r win-x64 --self-contained false    # 发布
+dotnet restore
+dotnet build -c Release
+dotnet publish -c Release -r win-x64 --self-contained false
 ```
 
-### 打包脚本：
-
-推荐用仓库自带的打包脚本：先清理 `bin` / `obj` / `publish`，再发布为单文件 exe
+推荐用打包脚本（清理 `bin` / `obj` / `publish` 后发布为单文件）：
 
 ```powershell
 .\build.ps1            # 产物：publish\NotchPeninsula.exe
-.\build.ps1 -Clean     # 仅清理，不打包
-.\build.ps1 -Force     # 强制打包，不检查是否已存在
+.\build.ps1 -Clean     # 仅清理
+.\build.ps1 -Force     # 跳过运行检查，强制打包
 ```
 
-运行产物中的可执行文件即可，程序会驻留托盘区；目标机需自备 .NET 10 Desktop Runtime。
+运行产物即可，程序驻留托盘；目标机需自备 .NET 10 Desktop Runtime。
 
 ### 原生亚克力维护约束
 
-- Windows 11 原生亚克力通过独立背板窗口和 Windows Composition `CreateHostBackdropBrush` 合成。渲染优化、动画修改、材质重构和合并冲突处理都必须保留这条路径及刘海、灵动岛的轮廓裁切。**禁止用 GDI、DXGI 或其他屏幕抓取替代原生背板，也禁止将抓屏作为原生路径失败时的兜底。** 宿主或裁切初始化失败时只保留亚克力色调并记录异常。Windows 10 的亚克力继续使用旧版兼容背板。
-- 仅选中「液态玻璃」时启用旧版液态玻璃桌面采集，优先 DXGI、必要时用 GDI。主岛使用原折射与高斯模糊合成，实况窗复用抓屏背板。切换材质时释放旧图，Windows 11 原生亚克力从不消费抓屏背板。
-- NVIDIA App / GeForce Experience 的录制浮窗进程运行期间，液态玻璃不再临时对主岛设置捕获排除，改用既有的遮罩擦除来防止玻璃采到自身。只近似填补被遮挡的区域，模糊和折射仍保留；关闭 NVIDIA 浮窗功能后自动恢复原有取样。该兼容机制不改窗口置顶、自动隐藏或 OBS 独立窗口捕获。
-- Windows 11 当前材质为「亚克力」时，普通发布和 Visual Studio 的 F5 调试都使用原生背板。普通打包按已保存的材质启动。只有显式使用 `build.ps1 -NativeAcrylicPreview`、`-p:NativeAcrylicPreview=true` 或启动参数 `--native-acrylic` 才临时选中亚克力，保留原先的刘海或灵动岛形态。
-- 核对原生材质时，以实际运行的 EXE、启动参数及同一次运行的日志为准。宿主建立会记录「已建立 Windows Composition 背板宿主」，液态玻璃会单独记录 DXGI 或 GDI 抓屏后端。日志中的「[亚克力/原分辨率] 抓屏 ok」只应来自 Windows 10 的亚克力兼容路径。
-
-```powershell
-dotnet publish -c Release -r win-x64 --self-contained false -p:SelfContained=false `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:IncludeAllContentForSelfExtract=true -o publish
-```
+- Windows 11 原生亚克力走独立背板窗口 + Composition `CreateHostBackdropBrush`，必须保留刘海 / 灵动岛轮廓裁切；**禁止用 GDI、DXGI 或抓屏替代，也禁止把抓屏作为失败兜底**，初始化失败只保留色调并记录异常。
+- 仅「液态玻璃」启用桌面采集（DXGI 优先、必要时 GDI），主岛做折射与高斯模糊，实况窗复用抓屏背板；切换材质时释放旧图。
+- NVIDIA 录制浮窗运行期间改用遮罩擦除防止玻璃采到自身，关闭浮窗后自动恢复；不影响置顶、自动隐藏与 OBS 窗口捕获。
+- 核对材质以实际运行的 EXE、启动参数与同一次日志为准：原生宿主会记录「已建立 Windows Composition 背板宿主」，液态玻璃会记录 DXGI 或 GDI 后端。
 
 ## 兼容性与说明
 
 - 仅支持 Windows 10 / 11（依赖 Windows 通知管理 API），不支持 macOS / Linux。
-- 若系统未安装音频输出设备，或其他软件启用WASAPI独占模式，音频频谱可能显示为空白或保持静止。
+- 无音频输出设备、或其他软件启用 WASAPI 独占模式时，频谱可能空白或静止。
