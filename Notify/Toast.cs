@@ -16,7 +16,8 @@ namespace NotchPeninsula
         private string _lastPollDiag = "";
 
         // 心跳诊断用于区分无新通知和轮询停滞。
-        private const int HeartbeatRounds = 30;      // ≈60s（轮询 2s 一次）
+        // 按轮次计：兜底 2s 时约 60s 一条，兜底 10s 时约 5 分钟一条。
+        private const int HeartbeatRounds = 30;
         private const long SlowPollWarnMs = 3000;    // 单次取快照超过这个耗时就在日志里点出来
         private int _pollRounds;
         private int _lastSnapshotCount = -1;
@@ -40,6 +41,22 @@ namespace NotchPeninsula
         private DateTime _lastRecoverFailLogUtc;
         private int _recoverAttempts;
 
+        // ---- 自适应轮询（2026-11-29）----
+        // 起因：本机实测单次取快照 3.0~3.9s，而定时器每 2s 就催一次 —— 通知通道常年 80% 以上
+        // 时间都在飞。通知平台和任务栏 / 操作中心是同一套系统服务，长期占着会把 shell 拖慢。
+        //
+        // 改法：NotificationChanged 能订阅就「事件立即取 + 10s 兜底」；订阅不上（本机实测会抛
+        // COMException）就保持原来的 2s，不能用功能延迟去换负载。两种情况都加一条兜底：
+        // 单次超过 1.5s 就按 cost + 2s 退避，避免 2s 定时器去追一个 3.4s 的系统调用。
+        private const int PollFallbackIdleMs = 10_000;   // 事件可用
+        private const int PollFallbackActiveMs = 2_000;  // 事件不可用：保持原节奏
+        private const int SlowPollBackoffMs = 1_500;
+        private const int MaxPollIntervalMs = 30_000;
+        private int _fallbackPollMs = PollFallbackActiveMs;
+        private long _nextPollDueTicks;          // Environment.TickCount64
+        private volatile bool _pollKicked;       // NotificationChanged 来过，允许提前取
+        private bool _notificationEventHooked;
+
         private System.Net.HttpListener? _httpListener;
         
         public event Action<ToastData>? OnToastDetected;
@@ -50,6 +67,11 @@ namespace NotchPeninsula
             try
             {
                 _listener = UserNotificationListener.Current;
+
+                // 必须在第一次 await 之前挂事件：await 之后续体会落到线程池（MTA），
+                // 而 UserNotificationListener 是 STA 亲和的对象，从 MTA 订阅会抛 COMException
+                // （本机实测就是这样，导致事件驱动从未生效、只能靠 2s 轮询）。
+                HookNotificationEvent();
                 
                 var accessStatus = await _listener.RequestAccessAsync();
                 
@@ -70,6 +92,8 @@ namespace NotchPeninsula
                         _initialized = true;
                     }
 
+                    // 初始化这一枪已经取过快照了；下一次交给兜底轮询，除非期间有事件。
+                    _nextPollDueTicks = Environment.TickCount64 + _fallbackPollMs;
                     return (true, "通知访问权限已获取");
                 }
                 else
@@ -173,12 +197,51 @@ namespace NotchPeninsula
 
         public void Dispose()
         {
-            var listener = System.Threading.Interlocked.Exchange(ref _httpListener, null);
-            if (listener == null) return;
+            // 先摘事件：NotificationChanged 是系统级回调，留着会继续往已关闭的实例里投递。
+            if (_notificationEventHooked && _listener != null)
+            {
+                try { _listener.NotificationChanged -= OnNotificationChanged; } catch { }
+                _notificationEventHooked = false;
+            }
 
-            try { listener.Stop(); } catch { }
-            try { listener.Close(); } catch { }
-            Logger.Info("[HTTP接口] 本地监听已停止");
+            var listener = System.Threading.Interlocked.Exchange(ref _httpListener, null);
+            if (listener != null)
+            {
+                try { listener.Stop(); } catch { }
+                try { listener.Close(); } catch { }
+                Logger.Info("[HTTP接口] 本地监听已停止");
+            }
+            _listener = null;
+        }
+
+        // 事件只负责「叫醒」：真正的取数仍走 FetchLatestNotificationAsync（in-flight 保护不会并发）。
+        private void OnNotificationChanged(UserNotificationListener sender, UserNotificationChangedEventArgs args)
+        {
+            _pollKicked = true;
+            // 不在事件回调里同步再调同一个 WinRT API（有重入风险）：丢到线程池立刻发起一轮，
+            // 比等 2s 定时器快一个数量级。取数本身多快取决于系统通知平台（本机实测 3s 上下）。
+            System.Threading.ThreadPool.QueueUserWorkItem(static state =>
+            {
+                var self = (ToastNotificationListener)state!;
+                _ = self.FetchLatestNotificationAsync();
+            }, this);
+        }
+
+        private void HookNotificationEvent()
+        {
+            if (_notificationEventHooked || _listener == null) return;
+            try
+            {
+                _listener.NotificationChanged += OnNotificationChanged;
+                _notificationEventHooked = true;
+                _fallbackPollMs = PollFallbackIdleMs;
+            }
+            catch (Exception ex)
+            {
+                // 订阅失败不算致命：退回原来的 2s 定时轮询（延迟不倒退），慢的时候靠退避兜底。
+                _fallbackPollMs = PollFallbackActiveMs;
+                Logger.Warn($"[通知轮询] 订阅 NotificationChanged 失败，保持 2s 定时轮询：{ex.GetType().Name}: {ex.Message}");
+            }
         }
 
         // 解析 HTTP 请求体。**先按合法 JSON 直接解析**：标准转义（\uXXXX / \n / \"）必须原样交给
@@ -242,11 +305,14 @@ namespace NotchPeninsula
 
             try
             {
-                var opTask = listener.GetNotificationsAsync(NotificationKinds.Toast).AsTask();
+                var op = listener.GetNotificationsAsync(NotificationKinds.Toast);
+                var opTask = op.AsTask();
                 var finished = await Task.WhenAny(opTask, Task.Delay(timeoutMs));
                 if (finished != opTask)
                 {
-                    // 超时：这个调用会被永久搁置，不再等它。
+                    // 超时：先取消底层 WinRT 操作再放手。以前只是把 Task 搁置不管，
+                    // 慢的时候会留一串还在飞的系统调用，通知平台那边一直有活干。
+                    try { op.Cancel(); } catch { }
                     _ = opTask.ContinueWith(static t => _ = t.Exception,
                         CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     return (true, null, null);
@@ -328,6 +394,14 @@ namespace NotchPeninsula
             // 先记"发起时刻"：渲染循环里的看门狗靠它判"轮询还在不在跑"（哪怕这一轮取不到数据）。
             System.Threading.Volatile.Write(ref _lastPollAttemptUtcTicks, DateTime.UtcNow.Ticks);
 
+            // 自适应节流：没到点、也没事件，就让这一轮空转。定时器仍每 2s 敲一次，
+            // 但真正打到系统通知平台的次数由这里的节拍决定（见字段区的说明）。
+            long gateTicks = Environment.TickCount64;
+            bool kicked = _pollKicked;
+            if (!kicked && gateTicks < System.Threading.Volatile.Read(ref _nextPollDueTicks))
+                return (null, null);
+            _pollKicked = false;
+
             if (_listener == null)
             {
                 LogPollDiag("监听器未初始化，本轮没有取通知", true);
@@ -360,6 +434,7 @@ namespace NotchPeninsula
                 return (null, null);
             }
 
+            int nextDelayMs = _fallbackPollMs;
             try
             {
                 long startedTicks = Environment.TickCount64;
@@ -380,7 +455,13 @@ namespace NotchPeninsula
 
                 long cost = Environment.TickCount64 - startedTicks;
                 if (cost > SlowPollWarnMs)
-                    Logger.Warn($"[通知轮询] 本次取快照耗时 {cost} ms，明显偏慢");
+                    Logger.Warn($"[通知轮询] 本次取快照耗时 {cost} ms，明显偏慢"
+                        + $"（发起线程={System.Threading.Thread.CurrentThread.GetApartmentState()}）");
+
+                // 慢一次就退避：下一次至少等 cost + 2s，别让 2s 的定时器去追一个 3.4s 的系统调用。
+                // 不用 cost*2：退避太狠会让通知延迟明显变差，cost+2s 已把占空比压到 ~60%。
+                if (cost >= SlowPollBackoffMs)
+                    nextDelayMs = (int)Math.Min(MaxPollIntervalMs, cost + 2000);
                 
                 if (notifications == null || notifications.Count == 0)
                 {
@@ -452,6 +533,7 @@ namespace NotchPeninsula
             }
             finally
             {
+                System.Threading.Volatile.Write(ref _nextPollDueTicks, Environment.TickCount64 + nextDelayMs);
                 System.Threading.Interlocked.Exchange(ref _pollInFlight, 0);
             }
         }

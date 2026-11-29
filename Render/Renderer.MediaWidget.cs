@@ -214,8 +214,17 @@ namespace NotchPeninsula
             {
                 float barWidth = 2f, spacing = 2.8f, maxH = 16f, totalBarWidth = 21.2f;
                 float spectrumX = geometry.AnchorRight - 16f - totalBarWidth;
-                _barPaint.Color = ToneColor(new SKRect(spectrumX, currentHeight / 2f - maxH / 2f,
-                    spectrumX + totalBarWidth, currentHeight / 2f + maxH / 2f), alpha);
+                // 沉浸模式：折叠态频谱也跟着封面变色（取封面主色），否则背景在换、这五根小条
+                // 永远停在主题黑/白，观感就是「律动条没接进沉浸封面」。
+                if (IslandImmersiveMode && media.ImmersiveArtwork != null)
+                {
+                    _barPaint.Color = ImmersiveAccentColor(media.ImmersiveArtwork, media.CoverGeneration, alpha);
+                }
+                else
+                {
+                    _barPaint.Color = ToneColor(new SKRect(spectrumX, currentHeight / 2f - maxH / 2f,
+                        spectrumX + totalBarWidth, currentHeight / 2f + maxH / 2f), alpha);
+                }
                 for (int i = 0; i < 5; i++)
                 {
                     float h = Math.Max(2f, bars[i] * maxH); float y = (currentHeight - h) / 2f;
@@ -393,9 +402,17 @@ namespace NotchPeninsula
 
             if (bars is { Length: >= 5 })
             {
-                _barPaint.Color = ToneColor(spectrum, 255).Red < 128
-                    ? new SKColor(117, 68, 85, alpha)
-                    : MediaSpectrumPink.WithAlpha(alpha);
+                // 沉浸模式：展开态频谱也跟随封面主色，和折叠态那五根小条同一口径。
+                if (IslandImmersiveMode && media.ImmersiveArtwork != null)
+                {
+                    _barPaint.Color = ImmersiveAccentColor(media.ImmersiveArtwork, media.CoverGeneration, alpha);
+                }
+                else
+                {
+                    _barPaint.Color = ToneColor(spectrum, 255).Red < 128
+                        ? new SKColor(117, 68, 85, alpha)
+                        : MediaSpectrumPink.WithAlpha(alpha);
+                }
                 for (int i = 0; i < 5; i++)
                 {
                     float h = Math.Clamp(bars[i] * 16f, 2f, 16f);

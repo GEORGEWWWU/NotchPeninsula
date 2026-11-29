@@ -115,6 +115,14 @@ namespace NotchPeninsula
             // 静默模式：内容 =「媒体（有媒体时）」+「静默模式设置里勾选了 + 当前上报了重要信息」的插件。
             if (SilentActive)
             {
+                // 静默模式下右键展开媒体：这一帧改画展开态媒体面板（和普通模式同一套绘制），
+                // 而不是继续画折叠态常驻行 —— 否则岛体宽度/高度按折叠行算，面板只会被裁成一条。
+                if (!SuppressMediaInIsland && IsMediaPanelShowing(media, currentHeight))
+                {
+                    DrawMediaControl(canvas, media, isHovered, bars,
+                        new MediaBlockGeometry(left, left, left + currentWidth), currentHeight, textOffsetY, alpha);
+                    return;
+                }
                 DrawSilentContent(canvas, media, isHovered, left, currentWidth, currentHeight, topY, textOffsetY, alpha, bars);
                 return;
             }

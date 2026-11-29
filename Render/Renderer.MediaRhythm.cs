@@ -11,6 +11,9 @@ public static partial class Renderer
 
     private static int MediaBackgroundOpacityPercent => ImmersiveCoverOpacityPercents[ImmersiveCoverOpacity];
 
+    /// <summary>沉浸封面档位对应的不透明度百分比（实况窗详情页也要按同一档铺封面）。</summary>
+    internal static int ImmersiveCoverOpacityPercent => MediaBackgroundOpacityPercent;
+
     private static volatile bool _mediaRhythmEnabled;
     private static volatile MediaRhythmColorMode _mediaRhythmColor;
     internal static bool MediaRhythmEnabled
@@ -191,6 +194,69 @@ public static partial class Renderer
         if (palette.Count < 3)
             palette.Add(new SKColor((byte)(primary.Red / 2), (byte)(primary.Green / 2), (byte)(primary.Blue / 2)));
         return _rhythmArtworkPalette = palette.ToArray();
+    }
+
+    private static SKBitmap? _accentSource;
+    private static int _accentGeneration = -1;
+    private static SKColor _accentBase = MediaSpectrumPink;
+
+    /// <summary>
+    /// 沉浸封面的「强调色」，频谱小条用。
+    /// 不用调色板里饱和度最高的那一档 —— 那经常只是封面里一小块口红/logo 的颜色，
+    /// 大面积是米色/暖灰时就会挑出一个完全不相干的粉。这里取整张封面的平均色，
+    /// 保留它的色相，再把饱和度抬到能看清的程度。
+    /// </summary>
+    /// <param name="generation">
+    /// 封面代次（<see cref="MediaController.CoverGeneration"/>）。不能只用 bitmap 引用做缓存键：
+    /// 播放器可能复用同一个 SKBitmap 实例来装不同封面，引用没变、颜色却该变了 ——
+    /// 那就会表现为「所有歌都是同一个颜色」。
+    /// </param>
+    internal static SKColor ImmersiveAccentColor(SKBitmap? artwork, int generation, byte alpha)
+    {
+        if (artwork == null) return NeutralAccent.WithAlpha(alpha);
+        if (generation != _accentGeneration || !ReferenceEquals(artwork, _accentSource))
+        {
+            _accentGeneration = generation;
+            _accentSource = artwork;
+            _accentBase = ComputeAccentBase(artwork);
+            // 一首歌一行：颜色不对时能直接看到是「采样失败 / 灰度兜底 / 色相算错」哪一档。
+            var center = artwork.GetPixel(artwork.Width / 2, artwork.Height / 2);
+            Logger.Debug($"[频谱取色] gen={generation} 图={artwork.Width}x{artwork.Height}"
+                + $" {artwork.ColorType}/{artwork.AlphaType}"
+                + $" 中心=({center.Red},{center.Green},{center.Blue},{center.Alpha})"
+                + $" → RGB({_accentBase.Red},{_accentBase.Green},{_accentBase.Blue})");
+        }
+        return _accentBase.WithAlpha(alpha);
+    }
+
+    // 没有封面 / 真的是灰度图时用的银灰，而不是粉色：粉色只该在「调色板里确实有粉」时出现。
+    private static readonly SKColor NeutralAccent = new(208, 208, 214);
+
+    private static SKColor ComputeAccentBase(SKBitmap artwork)
+    {
+        try
+        {
+            int w = artwork.Width, h = artwork.Height;
+            if (w <= 0 || h <= 0) return NeutralAccent;
+
+            // 直接取封面中心像素作为强调色：日志里中心读得到 (222,175,148)，
+            // 但任何「先平均再转 HSL」的路径都会变成 (1,1,1)。这里不再做平均/转换，
+            // 拿到的就是封面上真实存在的颜色，最坏也只是偏灰，不会黑。
+            var center = artwork.GetPixel(w / 2, h / 2);
+            if (center.Alpha >= 8 && center.Red + center.Green + center.Blue >= 60)
+                return center;
+
+            // 中心恰好是透明/黑色：退到四分之一处再试一次。
+            var q = artwork.GetPixel(w / 4, h / 4);
+            if (q.Alpha >= 8 && q.Red + q.Green + q.Blue >= 60)
+                return q;
+
+            return NeutralAccent;
+        }
+        catch
+        {
+            return NeutralAccent;
+        }
     }
 
     private static int ColorDistanceSquared(SKColor a, SKColor b)

@@ -11,6 +11,7 @@ public static partial class Renderer
     private static readonly SKPaint ImmersiveArtworkPaint = new() { FilterQuality = SKFilterQuality.Low };
     private static SKBitmap? _immersiveArtworkSource;
     private static SKBitmap? _immersiveBlurredArtwork;
+    private static int _immersiveArtworkGen = -1;
 
     private static void ClearImmersiveArtwork()
     {
@@ -19,13 +20,16 @@ public static partial class Renderer
         _immersiveArtworkSource = null;
     }
 
-    private static void DrawImmersiveArtwork(SKCanvas canvas, SKBitmap artwork, byte opacity)
+    private static void DrawImmersiveArtwork(SKCanvas canvas, SKBitmap artwork, byte opacity, int generation)
     {
-        if (!ReferenceEquals(artwork, _immersiveArtworkSource))
+        // 不能只用 bitmap 引用做缓存键：封面位图对象可能被复用（换歌时像素才换），
+        // 引用没变就不会重建模糊图，结果整块岛一直贴的是上一首（或还没解码完的全黑图）。
+        if (generation != _immersiveArtworkGen || !ReferenceEquals(artwork, _immersiveArtworkSource))
         {
             ClearImmersiveArtwork();
             _immersiveBlurredArtwork = CreateImmersiveArtwork(artwork);
             _immersiveArtworkSource = artwork;
+            _immersiveArtworkGen = generation;
         }
         if (_immersiveBlurredArtwork is not { } blurred) return;
 
@@ -39,6 +43,22 @@ public static partial class Renderer
         ImmersiveArtworkPaint.Color = SKColors.White.WithAlpha(opacity);
         canvas.DrawBitmap(blurred, image, ImmersiveArtworkPaint);
         canvas.Restore();
+    }
+
+    /// <summary>
+    /// 把当前这张沉浸封面铺到任意矩形（实况窗详情页用）。调用方负责先按面板形状 Clip。
+    /// 复用主岛那份已模糊的小图，不额外分配/模糊。
+    /// </summary>
+    internal static void DrawImmersiveArtworkInto(SKCanvas canvas, SKRect rect, byte opacity)
+    {
+        if (opacity == 0 || rect.Width < 1f || rect.Height < 1f) return;
+        if (_immersiveBlurredArtwork is not { } blurred) return;
+
+        float scale = Math.Max(rect.Width / blurred.Width, rect.Height / blurred.Height);
+        float width = blurred.Width * scale, height = blurred.Height * scale;
+        var image = SKRect.Create(rect.MidX - width / 2f, rect.MidY - height / 2f, width, height);
+        ImmersiveArtworkPaint.Color = SKColors.White.WithAlpha(opacity);
+        canvas.DrawBitmap(blurred, image, ImmersiveArtworkPaint);
     }
 
     private static unsafe SKBitmap? CreateImmersiveArtwork(SKBitmap artwork)

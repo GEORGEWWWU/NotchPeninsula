@@ -21,6 +21,12 @@ internal static class GlassMaterial
     private const int AutomaticFrameRateLevel = 5; // 与旧「不限」共用档位，升级后自动停止无上限循环。
     private static readonly int[] FrameRates = [30, 60, 90, 120, 144];
 
+    // 空闲节拍上限：没有动画 / 悬停 / 播放时，画面是静止的（像素不变时 UpdateLayeredWindow
+    // 也会被跳过），再按用户设的 144fps 空转，只会把渲染线程、DWM 和核显一直叫醒。
+    // 真正动起来（_isAnimating / 悬停 / 播放 / 面板展开）立刻回到用户档位，观感不受影响。
+    private const int IdleFpsCap = 30;
+    private const int HiddenFps = 15;
+
     internal static int DefaultLevel(int index) => DefaultLevels[index];
     internal static int MaxLevel(int index) => index == FrameRate ? FpsLabels.Length - 1 : Levels.Length - 1;
     internal static int GetLevel(int index) => Volatile.Read(ref Settings[index]);
@@ -42,9 +48,12 @@ internal static class GlassMaterial
     // Composition refreshes the backing independently of the app's foreground frame limiter.
     internal static int GetForegroundFps(bool active, bool hidden)
     {
-        if (hidden) return 30;
+        // 整帧不可见（全透明且没有动画）：连 30fps 都不必，15fps 足够维持「醒来」的检查节拍。
+        if (hidden) return HiddenFps;
         int level = GetLevel(FrameRate);
-        return level == AutomaticFrameRateLevel ? (active ? 60 : 30) : FrameRates[level];
+        int configured = level == AutomaticFrameRateLevel ? (active ? 60 : 30) : FrameRates[level];
+        // 空闲封顶：144fps 的空转是白烧 DWM / 核显，静止画面并不需要这个节拍。
+        return active ? configured : Math.Min(configured, IdleFpsCap);
     }
     internal static volatile bool BackdropReady;
     internal static int BackdropVersion { get; set; }

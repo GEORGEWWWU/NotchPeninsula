@@ -119,6 +119,7 @@ namespace NotchPeninsula
         private const int MissingCoverRetryMs = 5000;
         private int _coverFetching;                   // 同一时刻只允许一条 SMTC 封面链路
         private int _networkCoverGen = -1;            // 网络封面已经贴上的世代（它比 SMTC 权威）
+        private int _smtcCoverGen = -1;               // SMTC 封面已经贴上的世代（在线封面要给它让路 1s）
 
         // SMTC 封面探测节拍：先密后疏。很多播放器是「标题先变、封面后到」，
         // 密档负责秒贴，疏档负责接住迟到的封面（顺便纠正上一首的残留图）。
@@ -248,6 +249,14 @@ namespace NotchPeninsula
         public SKBitmap? Thumbnail => _thumbnail;
         private volatile SKBitmap? _albumArtwork;
         internal SKBitmap? AlbumArtwork => _albumArtwork;
+
+        /// <summary>
+        /// 沉浸封面 / 频谱取色实际该用的图：SMTC 封面优先，其次是用歌名/歌手匹配到的在线封面。
+        /// **不包含应用图标**：图标经常是黑底/透明底，拿来平铺就是整块岛变黑；
+        /// 图标只负责在没有封面时补位小缩略图（Thumbnail 那条链）。
+        /// </summary>
+        internal SKBitmap? ImmersiveArtwork
+            => _albumArtwork ?? (_externalCoverTitle.Length > 0 ? Thumbnail : null);
 
         private readonly object _thumbSwap = new();
 
@@ -1745,6 +1754,14 @@ namespace NotchPeninsula
             string? coverAppId = null;
             SKBitmap? cover = null;
             int gen = Volatile.Read(ref _coverGen);
+
+            // 封面优先级：SMTC → 在线 → 应用图标。
+            // SMTC 是播放器自己的图，最准；先给它 1 秒。1 秒内贴上了就直接放弃在线封面，
+            // 贴不上才走网络（网络再失败，UpdateCover 里的 SetAppIcon 会兜底图标）。
+            await Task.Delay(1000);
+            if (gen != Volatile.Read(ref _coverGen) || _smtcCoverGen == gen) return;
+            if (AlbumArtwork != null) return;
+
             try
             {
                 coverAppId = _currentAppId;
@@ -1836,6 +1853,7 @@ namespace NotchPeninsula
                     {
                         appliedHash = hash;
                         appliedAt = DateTime.UtcNow;
+                        _smtcCoverGen = gen;
                         SetThumbnail(bmp, "SMTC");   // 内容变了才换：贴第一张，也纠正「迟到」的残留图
                     }
                 }
