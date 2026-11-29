@@ -19,7 +19,10 @@ publish/
 *.pssc
 
 # ---------- 本地工具数据（改代码时生成，不上传）----------
+tools/
 .tools/
+test/
+.test/
 .workbuddy
 .workbuddy/
 .workbuddy-ai

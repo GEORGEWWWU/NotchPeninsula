@@ -573,6 +573,14 @@ namespace NotchPeninsula
         private long _lastRenderErrorLogMs;
         private long _lastBufferRetryMs;
 
+        // ---- 窗口级节流（2026-11-29）----
+        // 整套卡顿排查的结论：材质无关、杀进程立刻恢复、连鼠标指针都飘 —— 不是 CPU 不够，
+        // 是这块「全宽 + 顶部常驻 + TOPMOST + 每帧整表上传」的分层窗口把 DWM 合成一直占着。
+        // 这里做两件事：上传降频到 ~60fps；彻底不可见时把窗口真正隐藏（不再参与合成）。
+        private bool _islandWindowHidden;
+        private long _lastUploadMs;
+        private const int UploadMinIntervalMs = 16;   // ≈60fps 上限，再快 DWM 也只是重复重合成
+
         private byte[]? _uploadBaseline;        // 上一次真正提交给 DWM 的像素（用于跳过重复上传）
         private int _uploadBaseW, _uploadBaseH, _uploadBaseX, _uploadBaseY;
         private long _uploadBaseTick;
@@ -668,13 +676,17 @@ namespace NotchPeninsula
             Win32.CloseTimer(frameTimer);
         }
 
-        private const int TOPMOST_KEEPALIVE_MS = 2000;
+        private const int TOPMOST_KEEPALIVE_MS = 5000;
+        private const int TopmostMinReassertMs = 15000;   // 真正重设 TOPMOST 的最小间隔
         private System.Threading.Timer? _topmostTimer;
         private int _topmostKeepAliveRunning;
+        private long _lastTopmostReassertMs;
 
         private void EnsureTopmostAlive()
         {
             if (_shuttingDown || !IsTopmostEnabled || _hwnd == IntPtr.Zero) return;
+            // 窗口已被隐藏（岛体完全不可见）：没必要往一个不参与合成的窗口上压 Z 序。
+            if (_islandWindowHidden) return;
             if (Interlocked.Exchange(ref _topmostKeepAliveRunning, 1) == 1) return;
 
             try
@@ -687,8 +699,14 @@ namespace NotchPeninsula
                 }
 
                 // 已经压在 Z 序最顶就别再 SetWindowPos：每次调用都会让 DWM 重新合成一遍，
-                // 而前台是别的程序时这个检查每 2 秒就会跑一次。
+                // 而前台是别的程序时这个检查每 5 秒就会跑一次。
                 if (Win32.IsTopOfZOrder(_hwnd)) return;
+
+                // 不在最顶不一定是「掉了」：全屏窗口 / 别的 TOPMOST 压在上面是正常状态。
+                // 以前每 2 秒硬顶一次，等于每 2 秒逼 DWM 重排一次顶层带；现在压到 15 秒一次。
+                long nowMs = Environment.TickCount64;
+                if (nowMs - _lastTopmostReassertMs < TopmostMinReassertMs) return;
+                _lastTopmostReassertMs = nowMs;
 
                 Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
                     Win32.SWP_NOMOVE_NOSIZE | Win32.SWP_NOACTIVATE);
@@ -1466,6 +1484,28 @@ namespace NotchPeninsula
                 }
             }
 
+            // 「滑出屏幕」隐藏时，窗口实际停在目标屏上边缘之外。单屏时这块在屏幕外，
+            // 但多屏、且目标屏上方还有一块屏时，整块岛会画在上面那块屏的底部 ——
+            // 就是用户反馈的「双屏时收缩到 2 屏底下」。这里先判定「已经完全滑出目标屏」，
+            // 再确认那块区域是否真的被别的显示器接住；只有会被看见时才隐藏窗口。
+            // 单屏不隐藏：保持原来「留 4px 唤醒条」的行为，避免把唤回路径一起改掉。
+            bool slidOutOfTarget = shouldHide && slideOutHide && _currentY <= slideOutY + 2f;
+            bool slidOutVisibleElsewhere = false;
+            if (slidOutOfTarget)
+            {
+                int winTop = _cachedMonitorY + (int)_currentY;
+                int winLeft = _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2;
+                int aboveH = _cachedMonitorY - winTop;
+                if (aboveH > 0)
+                {
+                    var above = new System.Drawing.Rectangle(winLeft, winTop, _scaledWidth, aboveH);
+                    foreach (var s in System.Windows.Forms.Screen.AllScreens)
+                    {
+                        if (s.Bounds.IntersectsWith(above)) { slidOutVisibleElsewhere = true; break; }
+                    }
+                }
+            }
+
                 float targetFullHide = shouldHide && !slideOutHide ? 0f : 1f;
                 Renderer.FullHideAlpha += (targetFullHide - Renderer.FullHideAlpha) * 0.18f;
                 if (Renderer.FullHideAlpha < 0.01f) Renderer.FullHideAlpha = 0f;
@@ -1571,12 +1611,22 @@ namespace NotchPeninsula
                 }
                 else if (Renderer.SilentActive)
                 {
-                    // 静默模式：内容 = 媒体（在播时上岛）+ 静默插件清单，宽度按实际内容量。
-                    // 组合模式按勾选算的 GetCompositeWidth 可能不含媒体项 —— 媒体会被裁成一条窄胶囊。
-                    // 宽度口径必须与 DrawSilentContent 一致（MeasureSilentContentWidth），+32 = 左右各 16px 边距。
-                    float silentTotal = Renderer.MeasureSilentContentWidth(_media, out _);
-                    expectedTargetWidth = Math.Max(60f, silentTotal + 32f);
-                    expectedTargetHeight = Renderer.MEDIA_HEIGHT;
+                    if (mediaPanel)
+                    {
+                        // 静默模式下右键把媒体展开：尺寸必须切到普通展开态那一套，
+                        // 否则布局还在按折叠行算宽高，媒体面板会被裁成一条窄胶囊。
+                        expectedTargetWidth = nativeWidth;   // = MEDIA_EXPANDED_WIDTH
+                        expectedTargetHeight = Renderer.GetExpandedHeight(_media);
+                    }
+                    else
+                    {
+                        // 静默模式：内容 = 媒体（在播时上岛）+ 静默插件清单，宽度按实际内容量。
+                        // 组合模式按勾选算的 GetCompositeWidth 可能不含媒体项 —— 媒体会被裁成一条窄胶囊。
+                        // 宽度口径必须与 DrawSilentContent 一致（MeasureSilentContentWidth），+32 = 左右各 16px 边距。
+                        float silentTotal = Renderer.MeasureSilentContentWidth(_media, out _);
+                        expectedTargetWidth = Math.Max(60f, silentTotal + 32f);
+                        expectedTargetHeight = Renderer.MEDIA_HEIGHT;
+                    }
                 }
                 else
                 {
@@ -1694,6 +1744,9 @@ namespace NotchPeninsula
                         IslandBackdrop.SetTarget(0, 0, 0, 0);
                         IslandBackdrop.ClearMask();
                     }
+                    // 最后一帧全透明已经提交上屏，窗口本身也没必要留着：
+                    // 全宽顶层分层窗口即使像素全透明，DWM 仍要为它保留合成表面并参与每次合成。
+                    SetIslandWindowHidden(true);
                     return;
                 }
             }
@@ -1703,6 +1756,19 @@ namespace NotchPeninsula
                 _invisibleFrameUploaded = false;
                 _invisibleCaptureStopped = false;
             }
+
+            // 岛体已经完全滑出目标屏：窗口要是还留着，多屏环境下就会在上方那块屏的底部
+            // 露出整块岛（用户反馈的双屏问题）。先隐藏再返回 —— 这一帧本来也无内容可画。
+            if (slidOutOfTarget)
+            {
+                // 只有「上面还有屏接住它」时才需要隐藏；单屏保持原来的 4px 唤醒条行为。
+                if (slidOutVisibleElsewhere)
+                    SetIslandWindowHidden(true, allowWhenSlidOut: true);
+                return;
+            }
+
+            // 要回到屏上了：先显示，再走本帧的绘制/上传。
+            if (_islandWindowHidden) SetIslandWindowHidden(false);
 
             // ---- 4. 渲染调用更新 ----
             long tFrameStart = Environment.TickCount64;
@@ -1830,6 +1896,12 @@ namespace NotchPeninsula
             // 静止画面下这是纯浪费。2s 强制重推一次，DWM 被重置/切换后能自愈。
             if (!likelyChanged && CanSkipUpload(ptDst.x, ptDst.y, _scaledWidth, _scaledHeight)) return;
 
+            // 合成节流：画布可以按 144fps 画，但没必要以同样频率整表上传 —— DWM 每次都要为这块
+            // 全宽顶层分层窗口重新合成一遍（2560 屏下每帧 4~5MB）。所有帧统一封顶 ~60fps：
+            // 插件自己驱动的逐帧变化也走这条闸，否则「谁在动」不同就会绕开限流。
+            long nowUpload = Environment.TickCount64;
+            if (nowUpload - _lastUploadMs < UploadMinIntervalMs) return;
+
             IntPtr screenDc = Win32.GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return;
 
@@ -1857,10 +1929,45 @@ namespace NotchPeninsula
                 }
 
                 SaveUploadBaseline(ptDst.x, ptDst.y, _scaledWidth, _scaledHeight);
+                _lastUploadMs = nowUpload;
             }
             finally
             {
                 Win32.ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        /// <summary>
+        /// 岛体彻底不可见时把窗口真正隐藏 / 恢复时再请出来。
+        /// 只做「意图 + 异步投递」：真正的 ShowWindow 由窗口所属线程执行（见 Win32.ShowWindowAsync）。
+        /// </summary>
+        /// <param name="allowWhenSlidOut">
+        /// 岛体刚滑出目标屏时也允许隐藏：此时画布还没被标成全透明（island 只是移到了屏幕上方），
+        /// 不能等 <see cref="_invisibleFrameUploaded"/>。
+        /// </param>
+        private void SetIslandWindowHidden(bool hide, bool allowWhenSlidOut = false)
+        {
+            if (_hwnd == IntPtr.Zero || hide == _islandWindowHidden) return;
+
+            if (hide)
+            {
+                // 必须确认全透明的那一帧已经提交上屏，否则隐藏后会留下最后一帧的残影。
+                // 滑出场景例外：整块岛已经在屏幕上方，没有需要擦掉的残影。
+                if (!allowWhenSlidOut && !_invisibleFrameUploaded) return;
+                _islandWindowHidden = true;
+                _lastUploadMs = 0;
+                Win32.ShowWindowAsync(_hwnd, Win32.SW_HIDE);
+                Debug("[窗口] 岛体完全不可见 → 隐藏窗口（退出 DWM 合成）");
+            }
+            else
+            {
+                _islandWindowHidden = false;
+                _lastUploadMs = 0;   // 恢复后的第一帧必须真正上传
+                Win32.ShowWindowAsync(_hwnd, Win32.SW_SHOWNOACTIVATE);
+                // 隐藏过的顶层窗口再显示时可能落到别的 TOPMOST 窗口下面，补一次置顶。
+                Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_ASYNCWINDOWPOS);
+                Debug("[窗口] 岛体恢复可见 → 显示窗口");
             }
         }
 
@@ -2775,6 +2882,28 @@ namespace NotchPeninsula
                     ExpandPanel(detailWidget);
                     return;
                 }
+            }
+
+            // 静默模式：双击封面仍然是「跳转应用」（那条路径不动），右键这里单独给「展开 / 收起」——
+            // 和普通模式那条「跳转开关打开才允许右键展开」的门禁解耦：静默模式下媒体行
+            // 点不开就只能看着，所以右键一律允许切换。
+            if (_currentToast == null
+                && Renderer.SilentActive
+                && SilentMode.MediaImportantEnabled
+                && Renderer.HitMediaZone(rx))
+            {
+                if (Renderer.IsMediaExpanded)
+                {
+                    CloseMediaPanel();
+                    Logger.Info($"媒体面板：静默模式再次右键 ({rx},{ry}) → 收起");
+                }
+                else
+                {
+                    ExpandPanel(Plugins.BuiltinWidgets.Media);
+                    _suppressOutsideCollapse = true;
+                    Logger.Info($"媒体展开：静默模式折叠态右键 ({rx},{ry}) 命中媒体区 → 已展开媒体面板");
+                }
+                return;
             }
 
             // 后来细化为「入口跟着跳转开关走」）：

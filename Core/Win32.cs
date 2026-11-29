@@ -470,6 +470,11 @@ namespace NotchPeninsula
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+        // 异步版：把显示/隐藏请求投递给窗口所属线程，调用方立刻返回。
+        // 渲染线程跨线程调同步 ShowWindow 会同步发 WM_SHOWWINDOW，UI 线程一旦正等锁就会互等。
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
         [DllImport("user32.dll")]
         public static extern IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
 
@@ -493,6 +498,8 @@ namespace NotchPeninsula
         public const uint SWP_NOMOVE_NOSIZE = 0x0001 | 0x0002;
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
+        // 跨线程设置窗口位置时用它：请求会被投递到窗口所属线程，调用方不必等它处理完。
+        public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);

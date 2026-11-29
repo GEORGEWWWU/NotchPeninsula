@@ -579,12 +579,16 @@ namespace NotchPeninsula
                 bool glass = material == 2;
                 bool acrylic = material == 1;
                 int coverGeneration = media.CoverGeneration;
-                bool mediaBackgroundVisible = toast == null && IsMediaBackgroundVisible(media);
-                var cover = mediaBackgroundVisible ? media.AlbumArtwork : null;
+                // 沉浸模式：封面就是这块岛的「底」。实况窗接管媒体（SuppressMediaInIsland）、
+                // 详情页打开、或者正在弹通知时，主岛仍然要拿同一张封面做背景 / 律动取色 ——
+                // 通知只是内容换了一行，没理由把整块岛的沉浸底抽掉。
+                bool mediaBackgroundVisible = (toast == null && IsMediaBackgroundVisible(media))
+                    || (immersive && media.IsActive && media.ImmersiveArtwork != null);
+                var cover = mediaBackgroundVisible ? media.ImmersiveArtwork : null;
                 float rhythmFade = UpdateMediaRhythmFade(rhythm, mediaBackgroundVisible);
                 int rhythmOpacity = rhythmFade > 0f ? MediaBackgroundOpacityPercent : 0;
                 byte coverAlpha = UpdateImmersiveCoverFade(immersive, cover != null, coverGeneration);
-                if (coverAlpha == 0 && (!immersive || media.AlbumArtwork == null || ImmersiveCoverOpacity == 0))
+                if (coverAlpha == 0 && (!immersive || media.ImmersiveArtwork == null || ImmersiveCoverOpacity == 0))
                     ClearImmersiveArtwork();
                 bool rhythmUnderTint = acrylic && coverAlpha == 0;
                 var backdrop = acrylic || glass ? AcrylicBackdrop : null;
@@ -697,7 +701,7 @@ namespace NotchPeninsula
                 }
 
                 if (cover != null && coverAlpha > 0)
-                    DrawImmersiveArtwork(canvas, cover, coverAlpha);
+                    DrawImmersiveArtwork(canvas, cover, coverAlpha, coverGeneration);
 
                 if (!rhythmUnderTint && rhythmOpacity > 0)
                 {

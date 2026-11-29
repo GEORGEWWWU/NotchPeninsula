@@ -470,6 +470,22 @@ public static class LiveWindowRenderer
 
         DrawPanelMaterial(canvas, revealRect, radius, alpha, lightBubble);
 
+        // 沉浸封面：实况窗详情页和主岛共用同一张封面（主岛那份已经模糊好的小图），
+        // 铺在面板材质之上、正文之下，并按面板圆角裁切。主岛折叠态的封面由 Renderer 负责；
+        // 这里补的是「媒体被实况窗接管后，详情页自己也要有沉浸底」这一块。
+        if (Renderer.IslandImmersiveMode && Renderer.ImmersiveCoverOpacityPercent > 0)
+        {
+            byte coverAlpha = (byte)Math.Clamp(
+                alpha * reveal * 255f * Renderer.ImmersiveCoverOpacityPercent / 100f, 0f, 255f);
+            if (coverAlpha > 1)
+            {
+                canvas.Save();
+                canvas.ClipPath(_clipPath, SKClipOperation.Intersect, true);
+                Renderer.DrawImmersiveArtworkInto(canvas, revealRect, coverAlpha);
+                canvas.Restore();
+            }
+        }
+
         // 内容比外框晚一点淡入：外框先长出来，内容再浮出来，避免「一行字从小窗口里滑出来」的突兀。
         // 收起反过来：内容尽量留到最后 35% 再淡出，先收外框后收字，收回才不显得「啪一下没了」。
         float contentT = frame.PanelClosing
