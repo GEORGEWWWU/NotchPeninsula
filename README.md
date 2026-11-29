@@ -25,7 +25,7 @@
 </p>
 
 <img width="100%" alt="NotchPeninsula 项目展示组件展示" src="https://github.com/user-attachments/assets/88150409-d532-486b-8b92-853aebab1165" />
-<img width="100%" alt="全新沉浸模式" src="https://github.com/user-attachments/assets/c39e91e9-80a6-4273-ba92-486a09b6b744" />
+<img width="80%" alt="全新沉浸模式" src="https://github.com/user-attachments/assets/c39e91e9-80a6-4273-ba92-486a09b6b744" />
 <img width="100%" alt="NotchPeninsula 封面 1 3 0 效果" src="https://github.com/user-attachments/assets/b80857fa-58a5-4379-8f1c-cf75db704ab1" />
 
 </div>
