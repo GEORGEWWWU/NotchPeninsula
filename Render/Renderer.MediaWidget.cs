@@ -223,6 +223,7 @@ namespace NotchPeninsula
                 }
                 else
                 {
+                    // 无封面：回到主题色（深色底取白、浅色底取黑），与是否沉浸模式无关。
                     _barPaint.Color = ToneColor(new SKRect(spectrumX, currentHeight / 2f - maxH / 2f,
                         spectrumX + totalBarWidth, currentHeight / 2f + maxH / 2f), alpha);
                 }
@@ -411,9 +412,8 @@ namespace NotchPeninsula
                 }
                 else
                 {
-                    _barPaint.Color = ToneColor(spectrum, 255).Red < 128
-                        ? new SKColor(117, 68, 85, alpha)
-                        : MediaSpectrumPink.WithAlpha(alpha);
+                    // 无封面：主题色（和折叠态同一口径），不依赖沉浸模式开关。
+                    _barPaint.Color = ToneColor(spectrum, alpha);
                 }
                 for (int i = 0; i < 5; i++)
                 {
