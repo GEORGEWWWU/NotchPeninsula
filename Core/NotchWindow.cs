@@ -280,6 +280,10 @@ namespace NotchPeninsula
         // 缓存矩形对应的是哪一块屏（设备名）。只比下标不够：顺序一变，同一个下标就指向
         // 另一块物理屏了，岛体看着就会「自己跳过去」，而且下标没变、没人会去纠正它。
         private static string _cachedMonitorDevice = "";
+        private static int _islandRefreshRateHz = 60;
+        private long _nextRefreshRateCheckMs;
+
+        internal static int IslandRefreshRateHz => Volatile.Read(ref _islandRefreshRateHz);
 
         // 显示器拓扑签名（设备名 + 矩形）。只比数量不够：注销/登录之后数量可能不变，
         // 但枚举顺序整体重排，同一个下标已经指向另一块屏了。
@@ -380,6 +384,7 @@ namespace NotchPeninsula
             _cachedMonitorHeight = screens[idx].Bounds.Height;
             _cachedMonitorIndex = idx;
             _cachedMonitorDevice = screens[idx].DeviceName;
+            _nextRefreshRateCheckMs = 0;
             UpdateIslandWidthCap();
         }
 
@@ -573,13 +578,8 @@ namespace NotchPeninsula
         private long _lastRenderErrorLogMs;
         private long _lastBufferRetryMs;
 
-        // ---- 窗口级节流（2026-11-29）----
-        // 整套卡顿排查的结论：材质无关、杀进程立刻恢复、连鼠标指针都飘 —— 不是 CPU 不够，
-        // 是这块「全宽 + 顶部常驻 + TOPMOST + 每帧整表上传」的分层窗口把 DWM 合成一直占着。
-        // 这里做两件事：上传降频到 ~60fps；彻底不可见时把窗口真正隐藏（不再参与合成）。
+        // 岛体彻底不可见时隐藏窗口，退出桌面合成。
         private bool _islandWindowHidden;
-        private long _lastUploadMs;
-        private const int UploadMinIntervalMs = 16;   // ≈60fps 上限，再快 DWM 也只是重复重合成
 
         private byte[]? _uploadBaseline;        // 上一次真正提交给 DWM 的像素（用于跳过重复上传）
         private int _uploadBaseW, _uploadBaseH, _uploadBaseX, _uploadBaseY;
@@ -645,23 +645,28 @@ namespace NotchPeninsula
                 long frameEnd = clock.ElapsedMilliseconds;
                 _lastFrameEndMs = frameEnd;
 
-                // 用 Stopwatch ticks 排程（毫秒整数表达不了 144fps），实测帧率才和设置页一致
-                int fps = GlassMaterial.GetForegroundFps(
-                    _isAnimating || _isYAnimating || _isStyleAnimating || _isHovered || HasAnyExpanded
-                    || _currentToast != null || _media.IsPlaying || LiveWindowHost.Frame.Count > 0
-                    || Renderer.IsMediaBackgroundAnimating,
-                    _invisibleFrameUploaded);
-                nextTick += (long)Math.Round((double)Stopwatch.Frequency / fps);
+                // 定期读取当前模式，覆盖分辨率不变、只切换刷新率的情况。
+                if (frameEnd >= _nextRefreshRateCheckMs)
+                {
+                    _nextRefreshRateCheckMs = frameEnd + 2000;
+                    Volatile.Write(ref _islandRefreshRateHz, Win32.GetDisplayRefreshRate(_cachedMonitorDevice));
+                }
+
+                long framePeriod = (long)Math.Round((double)Stopwatch.Frequency / IslandRefreshRateHz);
+                nextTick += framePeriod;
+                long now = clock.ElapsedTicks;
+                // 保留短时等待误差的补偿，落后整帧时才重置排程。
+                if (now - nextTick >= framePeriod) nextTick = now;
                 long remainTicks;
                 while (!_shuttingDown && (remainTicks = nextTick - clock.ElapsedTicks) > 0)
                 {
-                    int waitMs = (int)Math.Ceiling(remainTicks * 1000.0 / Stopwatch.Frequency);
-                    if (Win32.WaitTimer(frameTimer, waitMs, passthroughInterrupt,
+                    var wait = TimeSpan.FromTicks((long)Math.Ceiling(remainTicks * (double)TimeSpan.TicksPerSecond / Stopwatch.Frequency));
+                    if (Win32.WaitTimer(frameTimer, wait, passthroughInterrupt,
                             out bool interrupted))
                     {
                         if (!interrupted) continue;
                     }
-                    else if (!_passthroughFrameRequested.WaitOne(waitMs))
+                    else if (!_passthroughFrameRequested.WaitOne((int)Math.Ceiling(wait.TotalMilliseconds)))
                     {
                         continue;
                     }
@@ -670,7 +675,6 @@ namespace NotchPeninsula
                     nextTick = clock.ElapsedTicks;
                     break;
                 }
-                if (nextTick < clock.ElapsedTicks) nextTick = clock.ElapsedTicks;
             }
 
             Win32.CloseTimer(frameTimer);
@@ -1896,12 +1900,6 @@ namespace NotchPeninsula
             // 静止画面下这是纯浪费。2s 强制重推一次，DWM 被重置/切换后能自愈。
             if (!likelyChanged && CanSkipUpload(ptDst.x, ptDst.y, _scaledWidth, _scaledHeight)) return;
 
-            // 合成节流：画布可以按 144fps 画，但没必要以同样频率整表上传 —— DWM 每次都要为这块
-            // 全宽顶层分层窗口重新合成一遍（2560 屏下每帧 4~5MB）。所有帧统一封顶 ~60fps：
-            // 插件自己驱动的逐帧变化也走这条闸，否则「谁在动」不同就会绕开限流。
-            long nowUpload = Environment.TickCount64;
-            if (nowUpload - _lastUploadMs < UploadMinIntervalMs) return;
-
             IntPtr screenDc = Win32.GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return;
 
@@ -1929,7 +1927,6 @@ namespace NotchPeninsula
                 }
 
                 SaveUploadBaseline(ptDst.x, ptDst.y, _scaledWidth, _scaledHeight);
-                _lastUploadMs = nowUpload;
             }
             finally
             {
@@ -1955,14 +1952,12 @@ namespace NotchPeninsula
                 // 滑出场景例外：整块岛已经在屏幕上方，没有需要擦掉的残影。
                 if (!allowWhenSlidOut && !_invisibleFrameUploaded) return;
                 _islandWindowHidden = true;
-                _lastUploadMs = 0;
                 Win32.ShowWindowAsync(_hwnd, Win32.SW_HIDE);
                 Debug("[窗口] 岛体完全不可见 → 隐藏窗口（退出 DWM 合成）");
             }
             else
             {
                 _islandWindowHidden = false;
-                _lastUploadMs = 0;   // 恢复后的第一帧必须真正上传
                 Win32.ShowWindowAsync(_hwnd, Win32.SW_SHOWNOACTIVATE);
                 // 隐藏过的顶层窗口再显示时可能落到别的 TOPMOST 窗口下面，补一次置顶。
                 Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,

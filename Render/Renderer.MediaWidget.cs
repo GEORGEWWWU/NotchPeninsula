@@ -239,15 +239,6 @@ namespace NotchPeninsula
         private static MediaBackgroundFade _immersiveCoverFade;
         private static int _immersiveCoverGeneration;
 
-        internal static bool IsMediaBackgroundAnimating
-        {
-            get
-            {
-                long now = Stopwatch.GetTimestamp();
-                return _immersiveCoverFade.IsAnimating(now) || _mediaRhythmFade.IsAnimating(now);
-            }
-        }
-
         private readonly record struct MediaBackgroundFade(bool Visible, float From, long StartedAt)
         {
             private float Target => Visible ? 1f : 0f;

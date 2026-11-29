@@ -255,14 +255,13 @@ namespace NotchPeninsula
             {
                 string material = Renderer.IslandMaterialIndex switch { 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
                 sb.AppendLine($"主题模式: {Renderer.ThemeMode}，背景材质: {material}");
-                sb.AppendLine($"岛体帧率: {GlassMaterial.FpsLabels[GlassMaterial.GetLevel(GlassMaterial.FrameRate)]}");
+                sb.AppendLine($"岛体目标帧率: {NotchWindow.IslandRefreshRateHz} FPS（跟随目标显示器）");
                 if (Renderer.IslandLiquidGlass)
                 {
                     sb.AppendLine($"玻璃背板: {(GlassMaterial.BackdropReady ? (IslandBackdrop.UsingDxgi ? "DXGI" : "GDI") : "等待抓屏／半透明色调")}");
                     sb.AppendLine(IslandBackdrop.DebugState);
                     for (int i = 0; i < GlassMaterial.Keys.Length; i++)
-                        if (i != GlassMaterial.FrameRate)
-                            sb.AppendLine($"  {GlassMaterial.Labels[i]}={GlassMaterial.GetLevel(i)}/{GlassMaterial.MaxLevel(i)}");
+                        sb.AppendLine($"  {GlassMaterial.Labels[i]}={GlassMaterial.GetLevel(i)}/{GlassMaterial.MaxLevel}");
                 }
                 else if (Renderer.IslandAcrylic && !NativeAcrylic.IsSupported)
                 {

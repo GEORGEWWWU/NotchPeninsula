@@ -1666,7 +1666,7 @@ namespace NotchPeninsula
         {
             var track = GlassTrackBounds(index);
             int level = GlassMaterial.GetLevel(index);
-            float step = track.Width / GlassMaterial.MaxLevel(index);
+            float step = track.Width / GlassMaterial.MaxLevel;
             bool hovered = _hoveredGlassParamIndex == index || _draggedGlassParam == index;
             float railY = track.MidY;
             float textY = railY + 4.5f;
@@ -1683,7 +1683,6 @@ namespace NotchPeninsula
             {
                 GlassMaterial.Blur or GlassMaterial.Refraction => GlassMaterial.BlurLabels,
                 GlassMaterial.CaptureRate => GlassRefreshLabels,
-                GlassMaterial.FrameRate => GlassMaterial.FpsLabels,
                 _ => GlassMaterial.Levels
             };
             string value = values[level];

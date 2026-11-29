@@ -213,7 +213,7 @@ namespace NotchPeninsula
         private int GlassLevelAt(int index, int x)
         {
             var track = GlassTrackBounds(index);
-            int maxLevel = GlassMaterial.MaxLevel(index);
+            int maxLevel = GlassMaterial.MaxLevel;
             float progress = Math.Clamp((x - track.Left) / track.Width, 0f, 1f);
             return (int)MathF.Round(progress * maxLevel);
         }

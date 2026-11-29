@@ -636,6 +636,25 @@ namespace NotchPeninsula
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        // DEVMODEW 的固定部分。这里只读取当前显示模式的刷新率。
+        [StructLayout(LayoutKind.Explicit, Size = 220)]
+        private struct DisplayMode
+        {
+            [FieldOffset(68)] internal ushort Size;
+            [FieldOffset(184)] internal int Frequency;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern bool EnumDisplaySettingsW(string? deviceName, int mode, ref DisplayMode displayMode);
+
+        internal static int GetDisplayRefreshRate(string deviceName)
+        {
+            const int currentSettings = -1;
+            var mode = new DisplayMode { Size = (ushort)Marshal.SizeOf<DisplayMode>() };
+            string? device = string.IsNullOrEmpty(deviceName) ? null : deviceName;
+            return EnumDisplaySettingsW(device, currentSettings, ref mode) && mode.Frequency > 1 ? mode.Frequency : 60;
+        }
+
         // ---- 高精度可等待定时器（帧节拍用）----
         // Windows 10 1803+ 可用高精度定时器，无需改动系统全局定时器分辨率。
         public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
@@ -672,18 +691,22 @@ namespace NotchPeninsula
         }
 
         /// <summary>等待帧定时器或中断事件。返回 false 表示设置或等待失败。</summary>
-        public static unsafe bool WaitTimer(IntPtr hTimer, int ms, IntPtr interrupt, out bool interrupted)
+        public static bool WaitTimer(IntPtr hTimer, int ms, IntPtr interrupt, out bool interrupted) =>
+            WaitTimer(hTimer, TimeSpan.FromMilliseconds(ms), interrupt, out interrupted);
+
+        internal static unsafe bool WaitTimer(IntPtr hTimer, TimeSpan delay, IntPtr interrupt, out bool interrupted)
         {
             interrupted = false;
-            if (hTimer == IntPtr.Zero || ms <= 0) return false;
+            if (hTimer == IntPtr.Zero || delay <= TimeSpan.Zero) return false;
             try
             {
-                long due = -(long)ms * 10000L;   // 负数 = 相对时间，单位 100ns
+                long due = -delay.Ticks;   // 负数 = 相对时间，单位 100ns
                 if (!SetWaitableTimer(hTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) return false;
                 // 留一点余量后仍不返回就放弃：定时器若被异常重置 / 句柄失效，INFINITE 会把渲染线程永久挂住。
                 // 超时返回 false，调用方回退到 Sleep/Yield，不会卡死。
                 IntPtr* handles = stackalloc IntPtr[2] { interrupt, hTimer };
-                uint result = WaitForMultipleObjects(2, handles, false, (uint)(ms + 100));
+                uint timeoutMs = (uint)Math.Ceiling(delay.TotalMilliseconds) + 100;
+                uint result = WaitForMultipleObjects(2, handles, false, timeoutMs);
                 interrupted = result == WAIT_OBJECT_0;
                 return interrupted || result == WAIT_OBJECT_0 + 1;
             }
