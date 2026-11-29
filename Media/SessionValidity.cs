@@ -48,16 +48,49 @@ namespace NotchPeninsula
             return false;
         }
 
+        // 客户端主窗口标题里一定带客户端名（「哔哩哔哩」「bilibili」）；内容窗口（视频页）不带。
+        // 只要还有一个「标题不含客户端名」的可见窗口，就说明视频页还在 —— 会话算活着。
+        private static readonly string[] ClientNameKeywords = ["哔哩哔哩", "bilibili"];
+
+        public static bool HasContentWindow(string appId)
+        {
+            if (!IsTrackedApp(appId)) return false;
+            uint[] pids = ClientPids();
+            if (pids.Length == 0) return false;
+
+            bool hit = false;
+            Win32.EnumWindows((hwnd, _) =>
+            {
+                if (hit) return false;
+                if (!Win32.IsWindowVisible(hwnd)) return true;
+                if (Win32.GetWindowThreadProcessId(hwnd, out uint owner) == 0) return true;
+                if (Array.IndexOf(pids, owner) < 0) return true;
+
+                string title = WindowTitle(hwnd);
+                if (title.Length == 0) return true;
+                foreach (string keyword in ClientNameKeywords)
+                {
+                    if (title.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                // 标题里没有客户端名 = 内容窗口（视频页）还在。
+                hit = true;
+                return false;
+            }, IntPtr.Zero);
+
+            return hit;
+        }
+
         // 判定某个会话是否为残留。内部做迟滞：连续 StaleConfirmTicks 次拿不到匹配窗口才返回 true，
         // 任何一次拿到都立即清零。
-        public static bool IsStale(string appId, string mediaTitle)
+        public static bool IsStale(string appId, string mediaTitle, bool immediate = false)
         {
             if (!IsTrackedApp(appId)) return false;
             if (mediaTitle.Length == 0) return false;   // 没有标题就无从比对，宁可不动
 
             string key = appId.ToLowerInvariant();
 
-            if (HasVisibleWindowWithTitle(mediaTitle))
+            // 只要还有内容窗口（标题不含客户端名）就算活着 —— 暂停也算。
+            if (HasContentWindow(appId))
             {
                 lock (_gate) _streak.Remove(key);
                 return false;
@@ -67,7 +100,9 @@ namespace NotchPeninsula
             {
                 int n = _streak.TryGetValue(key, out int v) ? v + 1 : 1;
                 _streak[key] = n;
-                return n >= StaleConfirmTicks;
+                // 启动时调用允许立刻判死：没有「换视频瞬间断档」的历史包袱，
+                // 用不着等迟滞 2 次（那半秒正是旧标题闪一下的来源）。
+                return n >= (immediate ? 1 : StaleConfirmTicks);
             }
         }
 

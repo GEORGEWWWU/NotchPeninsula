@@ -398,12 +398,12 @@ namespace NotchPeninsula
         // 异步 + 防重入：恢复判定要读会话标题来确认「内容真的换了」，由后台采样线程调用。
         private int _staleChecking;
 
-        private async Task CheckStaleSessionAsync()
+        private async Task CheckStaleSessionAsync(bool immediate = false)
         {
             if (Interlocked.Exchange(ref _staleChecking, 1) == 1) return;
             try
             {
-                await CheckStaleSessionCore();
+                await CheckStaleSessionCore(immediate);
             }
             catch (Exception ex)
             {
@@ -415,7 +415,7 @@ namespace NotchPeninsula
             }
         }
 
-        private async Task CheckStaleSessionCore()
+        private async Task CheckStaleSessionCore(bool immediate = false)
         {
             if (!IsMediaControlEnabled)
             {
@@ -455,28 +455,21 @@ namespace NotchPeninsula
                     found = true;
                     try
                     {
-                        if (_staleTitle.Length > 0
-                            && SessionValidity.HasVisibleWindowWithTitle(staleId, _staleTitle))
+                        // 规则：只要还有一个「标题不含客户端名」的内容窗口（视频页），就算恢复 ——
+                        // 暂停、窗口标题还挂着旧视频名都算活着。没有内容窗口、只剩客户端主窗口时，
+                        // 再读一次标题确认是否换了新内容。
+                        if (SessionValidity.HasContentWindow(staleId))
                         {
-                            // 便宜的一刀：窗口还挂着残留时的标题 → 内容确实在场
-                            //（重播同一视频 / 暂停 + 最小化），直接算恢复，省掉一次读属性。
                             alive = true;
                         }
                         else
                         {
-                            // 否则才去读标题，确认是换了新内容、还是旧会话抢报 Playing。
                             string cur = (await s.TryGetMediaPropertiesAsync())?.Title ?? "";
                             bool newContent = cur.Length > 0
                                 && !string.Equals(cur, _staleTitle, StringComparison.Ordinal);
-
                             if (newContent)
-                            {
-                                // 换了内容：在播，或新内容的窗口已经可见 → 算恢复。
-                                //（后者兜住「点开视频但没自动播」。）
                                 alive = IsSessionPlaying(s)
                                     || SessionValidity.HasVisibleWindowWithTitle(staleId, cur);
-                            }
-                            // 标题仍是残留时那个 → 继续忽略
                         }
                     }
                     catch { return; }   // 读不出来就维持现状，下一轮再判
@@ -508,12 +501,9 @@ namespace NotchPeninsula
             bool stale;
             try
             {
-                if (IsSessionPlaying(current))
-                {
-                    SessionValidity.NoteAlive(appId);
-                    return;
-                }
-                stale = SessionValidity.IsStale(appId, _trackTitle);
+                // 判据见 SessionValidity：跟踪类客户端只要还有一个「标题不含客户端名」的
+                // 可见内容窗口就算活着（暂停也算）；启动那一枪跳过迟滞立即判。
+                stale = SessionValidity.IsStale(appId, _trackTitle, immediate);
             }
             catch { return; }
 
@@ -597,6 +587,9 @@ namespace NotchPeninsula
             {
                 _manager.SessionsChanged += async (s, e) => await UpdateSession(_manager);
                 await UpdateSession(_manager);
+                // 启动时立刻用同一套判定跑一次（跳过迟滞）：SMTC 里若躺着死会话，
+                // 不必等 250ms 采样两轮，避免旧标题先闪半秒。
+                await CheckStaleSessionAsync(immediate: true);
             }
         }
 
