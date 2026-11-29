@@ -37,6 +37,11 @@ internal sealed class MediaLiveWindow : ILiveWindow
         {
             // 没有时间轴（直播 / 部分网页）就不假装知道进度：环走不确定态。
             Progress = media.HasTimeline ? Math.Clamp(media.TimelineProgress, 0f, 1f) : -1f,
+            // 进度环跟随沉浸封面的主色（和主岛频谱、面板进度条同一口径）；
+            // 没有封面时留空，由宿主回落到默认绿。
+            ProgressColor = media.ImmersiveArtwork is { } progressCover
+                ? Renderer.ImmersiveAccentColor(progressCover, media.CoverGeneration, 255)
+                : null,
             // Title/Status 是退出动画期间的兜底文字（插件对象断开后宿主只画缓存文字）。
             Status = media.Artist,
             Title = media.Title,
