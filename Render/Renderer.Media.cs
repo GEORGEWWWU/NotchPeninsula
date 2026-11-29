@@ -253,10 +253,7 @@ namespace NotchPeninsula
             canvas.DrawRoundRect(track, radius, radius, _barBgPaint);
 
             float head = track.Left + track.Width * media.TimelineProgress;
-            // 进度条跟随沉浸封面主色（始终，不依赖沉浸模式开关）；没有封面时回落到背景明暗取色。
-            _barPaint.Color = media.ImmersiveArtwork is { } progressCover
-                ? ImmersiveAccentColor(progressCover, media.CoverGeneration, alpha)
-                : ToneColor(track, alpha);
+            _barPaint.Color = SKColors.White.WithAlpha(alpha);
             if (head > track.Left)
             {
                 // 进度断面为直线，轨道两端沿用圆角。
