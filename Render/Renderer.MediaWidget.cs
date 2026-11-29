@@ -216,7 +216,8 @@ namespace NotchPeninsula
                 float spectrumX = geometry.AnchorRight - 16f - totalBarWidth;
                 // 沉浸模式：折叠态频谱也跟着封面变色（取封面主色），否则背景在换、这五根小条
                 // 永远停在主题黑/白，观感就是「律动条没接进沉浸封面」。
-                if (IslandImmersiveMode && media.ImmersiveArtwork != null)
+                // 频谱统一跟封面取色：非沉浸模式也一样，不再固定成主题黑/白。
+                if (media.ImmersiveArtwork != null)
                 {
                     _barPaint.Color = ImmersiveAccentColor(media.ImmersiveArtwork, media.CoverGeneration, alpha);
                 }
@@ -403,7 +404,8 @@ namespace NotchPeninsula
             if (bars is { Length: >= 5 })
             {
                 // 沉浸模式：展开态频谱也跟随封面主色，和折叠态那五根小条同一口径。
-                if (IslandImmersiveMode && media.ImmersiveArtwork != null)
+                // 频谱统一跟封面取色：非沉浸模式也一样，不再固定成主题黑/白。
+                if (media.ImmersiveArtwork != null)
                 {
                     _barPaint.Color = ImmersiveAccentColor(media.ImmersiveArtwork, media.CoverGeneration, alpha);
                 }
