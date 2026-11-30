@@ -527,14 +527,24 @@ namespace NotchPeninsula
 
         private static float MeasureMediaBlockWidth(MediaController? media)
         {
-            float textWidth = (!string.IsNullOrEmpty(media?.CurrentLyric) && MediaController.IsLyricsEnabled)
-                ? MeasureTextWithFallback(media!.CurrentLyric)
-                : (string.IsNullOrEmpty(media?.Artist)
-                    ? MeasureTextWithFallback(media?.Title)
-                    : MeasureTextWithFallback(media!.Artist) + MeasureTextWithFallback(media.Title) + 15f);
+            float prevTextSize = _textPaint.TextSize;
+            _textPaint.TextSize = Math.Max(9f, 12.5f + MediaFontSizeOffset);
+            float textWidth;
+            try
+            {
+                textWidth = (!string.IsNullOrEmpty(media?.CurrentLyric) && MediaController.IsLyricsEnabled)
+                    ? MeasureTextWithFallback(media!.CurrentLyric)
+                    : (string.IsNullOrEmpty(media?.Artist)
+                        ? MeasureTextWithFallback(media?.Title)
+                        : MeasureTextWithFallback(media!.Artist) + MeasureTextWithFallback(media.Title) + 15f);
 
-            if (IsTranslationLineVisible(media))
-                textWidth = Math.Max(textWidth, MeasureTextWithFallback(media!.CurrentLyricTranslation) * LYRIC_TRANS_SCALE);
+                if (IsTranslationLineVisible(media))
+                    textWidth = Math.Max(textWidth, MeasureTextWithFallback(media!.CurrentLyricTranslation) * LYRIC_TRANS_SCALE);
+            }
+            finally
+            {
+                _textPaint.TextSize = prevTextSize;
+            }
 
             float thumbW = media?.Thumbnail != null ? 32f : 0f;
             return thumbW + textWidth + 12f + 21.2f;

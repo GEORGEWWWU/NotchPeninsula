@@ -120,8 +120,8 @@ namespace NotchPeninsula
 
         private const double StartupGraceSeconds = 3.0;
         private readonly AudioAnalyzer _audioAnalyzer;
-        private float[] _currentBars = new float[5]; // 用于渲染线程的平滑过渡
-        private readonly float[] _spectrumBars = new float[5]; // LyricServer 12 频段压缩为 5 柱的复用缓冲（仅 RenderLoop 单线程内写入并当帧消费）
+        private float[] _currentBars = new float[AudioAnalyzer.MaxBands]; // 用于渲染线程的平滑过渡
+        private readonly float[] _spectrumBars = new float[AudioAnalyzer.MaxBands]; // 频谱映射复用缓冲（仅 RenderLoop 单线程内写入并当帧消费）
         private bool _wasUsingSoloSpectrum; // 上一帧是否在用 LyricServer 频谱，用于感知独占播放结束
         private readonly System.Windows.Forms.NotifyIcon _notifyIcon; // 托盘与自启常量
         private System.Drawing.Icon? _trayIcon;
@@ -1719,17 +1719,31 @@ namespace NotchPeninsula
                 _audioAnalyzer.EnsureCaptureAlive(); // LyricServer 频谱刚结束，让它立即复核本地采集
             _wasUsingSoloSpectrum = useSoloSpectrum;
 
-            float[] targetBars = useSoloSpectrum ? MapSoloSpectrum(soloBands) : _audioAnalyzer.GetBars();
-            for (int i = 0; i < 5; i++)
+            int bandCount = Renderer.SpectrumBandCount;
+            float[] targetBars = useSoloSpectrum
+                ? MapSoloSpectrum(soloBands, bandCount)
+                : MapLocalSpectrum(_audioAnalyzer.GetBars(), bandCount);
+            float sensitivity = Renderer.SpectrumSensitivityFactor;
+            float threshold = Renderer.SpectrumThresholdNorm;
+            float decay = Renderer.SpectrumDecayFactor;
+            for (int i = 0; i < AudioAnalyzer.MaxBands; i++)
             {
-                float target = targetBars[i];
+                float target = 0f;
+                if (i < bandCount)
+                {
+                    float scaled = targetBars[i] * sensitivity;
+                    if (threshold > 0.001f)
+                        scaled = scaled <= threshold ? 0f : (scaled - threshold) / (1f - threshold);
+                    target = Math.Clamp(scaled, 0f, 1f);
+                }
+
                 if (target > _currentBars[i])
                 {
                     _currentBars[i] += (target - _currentBars[i]) * 0.75f;
                 }
                 else
                 {
-                    _currentBars[i] += (target - _currentBars[i]) * 0.12f;
+                    _currentBars[i] += (target - _currentBars[i]) * decay;
                 }
             }
 
@@ -1867,13 +1881,52 @@ namespace NotchPeninsula
         private long _lastStallLogTick;
 
         // 写入后当帧立即被消费，不存在跨线程/跨帧共享。
-        private float[] MapSoloSpectrum(float[] bands)
+        private float[] MapSoloSpectrum(float[] bands, int bandCount)
         {
-            _spectrumBars[0] = Math.Max(bands[0], bands[1]);
-            _spectrumBars[1] = Math.Max(bands[2], Math.Max(bands[3], bands[4]));
-            _spectrumBars[2] = Math.Max(bands[5], bands[6]);
-            _spectrumBars[3] = Math.Max(bands[7], Math.Max(bands[8], bands[9]));
-            _spectrumBars[4] = Math.Max(bands[10], bands[11]);
+            if (bandCount == 4)
+            {
+                _spectrumBars[0] = Math.Max(bands[0], Math.Max(bands[1], bands[2]));
+                _spectrumBars[1] = Math.Max(bands[3], Math.Max(bands[4], bands[5]));
+                _spectrumBars[2] = Math.Max(bands[6], Math.Max(bands[7], bands[8]));
+                _spectrumBars[3] = Math.Max(bands[9], Math.Max(bands[10], bands[11]));
+            }
+            else if (bandCount == 6)
+            {
+                for (int i = 0; i < 6; i++)
+                    _spectrumBars[i] = Math.Max(bands[i * 2], bands[i * 2 + 1]);
+            }
+            else
+            {
+                _spectrumBars[0] = Math.Max(bands[0], bands[1]);
+                _spectrumBars[1] = Math.Max(bands[2], Math.Max(bands[3], bands[4]));
+                _spectrumBars[2] = Math.Max(bands[5], bands[6]);
+                _spectrumBars[3] = Math.Max(bands[7], Math.Max(bands[8], bands[9]));
+                _spectrumBars[4] = Math.Max(bands[10], bands[11]);
+            }
+            return _spectrumBars;
+        }
+
+        private float[] MapLocalSpectrum(float[] raw, int bandCount)
+        {
+            if (bandCount == 6)
+            {
+                for (int i = 0; i < 6; i++) _spectrumBars[i] = raw[i];
+            }
+            else if (bandCount == 4)
+            {
+                _spectrumBars[0] = raw[0];
+                _spectrumBars[1] = Math.Max(raw[1], raw[2]);
+                _spectrumBars[2] = Math.Max(raw[3], raw[4]);
+                _spectrumBars[3] = raw[5];
+            }
+            else
+            {
+                _spectrumBars[0] = raw[0];
+                _spectrumBars[1] = raw[1];
+                _spectrumBars[2] = Math.Max(raw[2], raw[3]);
+                _spectrumBars[3] = raw[4];
+                _spectrumBars[4] = raw[5];
+            }
             return _spectrumBars;
         }
 

@@ -120,8 +120,8 @@ namespace NotchPeninsula
         private bool HitMediaBackgroundToggle(int x, int y, float rowY)
         {
             float right = LeftColumnRight - 16f;
-            float centerY = TITLE_BAR_HEIGHT + rowY + ROW_ANCHOR_Y;
-            return y < ContentBottom
+            float centerY = TITLE_BAR_HEIGHT + rowY + ROW_ANCHOR_Y - _personalizeScroll;
+            return y >= TITLE_BAR_HEIGHT && y < ContentBottom
                 && new SKRect(right - 42f, centerY - TOGGLE_TRACK_H / 2f, right, centerY + TOGGLE_TRACK_H / 2f).Contains(x, y);
         }
         private const float OPACITY_CARD_H = 48f;
@@ -148,6 +148,7 @@ namespace NotchPeninsula
 
         private SKRect PersonalizeDropdownBox(DropdownKind kind)
         {
+            if (kind == DropdownKind.SpectrumColor) return SpectrumColorDropdownRect();
             float right = LeftColumnRight - (kind == DropdownKind.RhythmColor ? 68f : 16f);
             float y = TITLE_BAR_HEIGHT + (kind switch
             {
@@ -155,7 +156,7 @@ namespace NotchPeninsula
                 DropdownKind.Material => THEME_CARD_Y + 66f,
                 DropdownKind.RhythmColor => RHYTHM_ROW_Y + ROW_ANCHOR_Y - PERSONALIZE_DD_H / 2f,
                 _ => OPACITY_CARD_Y + (OPACITY_CARD_H - PERSONALIZE_DD_H) / 2f
-            });
+            }) - _personalizeScroll;
             return new SKRect(right - PERSONALIZE_DD_W, y, right, y + PERSONALIZE_DD_H);
         }
 
@@ -164,16 +165,23 @@ namespace NotchPeninsula
             DropdownKind.Theme => (ThemeLabels, Renderer.ThemeMode),
             DropdownKind.Material => (MaterialLabels, Renderer.IslandMaterialIndex),
             DropdownKind.RhythmColor => (RhythmColorLabels, (int)Renderer.MediaRhythmColor),
+            DropdownKind.SpectrumColor => (SpectrumColorLabels, (int)Renderer.SpectrumColorMode),
             _ => Renderer.MediaBackgroundNeedsAcrylic
                 ? (ImmersiveOpacityLabels, Renderer.ImmersiveCoverOpacity)
                 : (OpacityLabels, Renderer.BgOpacityLevel)
         };
 
+        private bool PersonalizeDropdownOpensUpward(SKRect box, int optionCount)
+            => box.Bottom + 2f + optionCount * 28f > HEIGHT - 8f;
+
         private int HitPersonalizeOption(int x, int y)
         {
             var box = PersonalizeDropdownBox(_personalizeDropdownOpen);
+            int count = PersonalizeDropdownOptions(_personalizeDropdownOpen).Options.Length;
+            bool upward = PersonalizeDropdownOpensUpward(box, count);
+            float menuTop = upward ? box.Top - 2f - count * 28f : box.Bottom + 2f;
             return x >= box.Left && x < box.Right
-                ? DropdownRowAt(box.Bottom + 2f, PersonalizeDropdownOptions(_personalizeDropdownOpen).Options.Length, y)
+                ? DropdownRowAt(menuTop, count, y)
                 : -1;
         }
 
@@ -194,13 +202,13 @@ namespace NotchPeninsula
             int column = index % GlassColumnCount;
             int row = index / GlassColumnCount;
             float x = RightColumnText + column * (GLASS_COL_W + GLASS_COL_GAP);
-            float y = TITLE_BAR_HEIGHT + GLASS_CARD_Y + GLASS_ROW0_Y + row * GLASS_ROW_H + 12.5f;
+            float y = TITLE_BAR_HEIGHT + GLASS_CARD_Y + GLASS_ROW0_Y + row * GLASS_ROW_H + 12.5f - _personalizeScroll;
             return new SKRect(x + GLASS_LABEL_W, y - 12f, x + GLASS_COL_W - GLASS_VALUE_W, y + 12f);
         }
 
         private int HitGlassTrack(int x, int y)
         {
-            if (!Renderer.IslandLiquidGlass || y >= ContentBottom) return -1;
+            if (!Renderer.IslandLiquidGlass || y < TITLE_BAR_HEIGHT || y >= ContentBottom) return -1;
             for (int i = 0; i < GlassMaterial.Keys.Length; i++)
             {
                 var hit = GlassTrackBounds(i);
@@ -232,7 +240,7 @@ namespace NotchPeninsula
         // 这四项合并成一张卡，卡高 = 12 + 行数×34。
         private float GetBtnY(int index)
         {
-            return index switch
+            float baseY = index switch
             {
                 3 => TITLE_BAR_HEIGHT + SIZE_CARD_Y + 12,
                 7 => TITLE_BAR_HEIGHT + SIZE_CARD_Y + 12 + 34,
@@ -240,6 +248,7 @@ namespace NotchPeninsula
                 6 => TITLE_BAR_HEIGHT + SIZE_CARD_Y + 12 + 102,
                 _ => 0
             };
+            return baseY - _personalizeScroll;
         }
 
         private void PickCustomFont()

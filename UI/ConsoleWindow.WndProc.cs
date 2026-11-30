@@ -98,6 +98,32 @@ namespace NotchPeninsula
                 return;
             }
 
+            if (_draggedMediaSlider >= 0 && dragging)
+            {
+                GetAdaptivePersonalizeCards(out var mediaCard, out _, out _);
+                var (min, max, step, cur) = GetMediaSliderSpec(_draggedMediaSlider);
+                int val = SliderValueAt(MediaPersSliderTrack(mediaCard, _draggedMediaSlider), min, max, step, x);
+                if (val != cur)
+                {
+                    ApplyMediaSliderValue(_draggedMediaSlider, val);
+                    Render();
+                }
+                return;
+            }
+
+            if (_draggedSpectrumSlider >= 0 && dragging)
+            {
+                GetAdaptivePersonalizeCards(out _, out var specCard, out _);
+                var (min, max, step, cur) = GetSpectrumSliderSpec(_draggedSpectrumSlider);
+                int val = SliderValueAt(SpectrumSliderTrack(specCard, _draggedSpectrumSlider), min, max, step, x);
+                if (val != cur)
+                {
+                    ApplySpectrumSliderValue(_draggedSpectrumSlider, val);
+                    Render();
+                }
+                return;
+            }
+
             var newPersonalizeDropdown = DropdownKind.None;
             int newPersonalizeOption = -1;
             int newHoveredGlassParam = -1;
@@ -106,6 +132,11 @@ namespace NotchPeninsula
             bool immersiveHovered = false;
             bool rhythmHovered = false;
             int newHoverMinus = -1, newHoverPlus = -1, newHoverReset = -1;
+            int newHoveredMediaSlider = -1;
+            bool newHoveredMediaPersReset = false;
+            int newHoveredSpectrumSlider = -1;
+            int newHoveredSpectrumBand = -1;
+            bool newHoveredSpectrumPersReset = false;
             if (_selectedTab == 5 && _personalizeDropdownOpen != DropdownKind.None)
             {
                 newPersonalizeOption = HitPersonalizeOption(x, y);
@@ -119,8 +150,9 @@ namespace NotchPeninsula
                 if (newHoveredGlassParam >= 0)
                     newHoveredGlassParamLevel = GlassLevelAt(newHoveredGlassParam, x);
 
-                float resetY = TITLE_BAR_HEIGHT + GLASS_CARD_Y + GlassResetTopY;
+                float resetY = TITLE_BAR_HEIGHT + GLASS_CARD_Y + GlassResetTopY - _personalizeScroll;
                 newHoveredGlassReset = Renderer.IslandLiquidGlass
+                    && y >= TITLE_BAR_HEIGHT && y < ContentBottom
                     && x >= GLASS_RESET_X && x <= GLASS_RESET_X + GLASS_RESET_W
                     && y >= resetY && y <= resetY + GLASS_RESET_H;
 
@@ -131,9 +163,22 @@ namespace NotchPeninsula
 
                     float btnY = GetBtnY(i);
                     float rightX = WIDTH - CONTENT_TEXT_RM; // 保持原有变量不动
-                    if (x >= rightX - 175 && x <= rightX - 145 && y >= btnY && y <= btnY + 24) newHoverMinus = i;
-                    if (x >= rightX - 80 && x <= rightX - 50 && y >= btnY && y <= btnY + 24) newHoverPlus = i;
-                    if (x >= rightX - 40 && x <= rightX && y >= btnY && y <= btnY + 24) newHoverReset = i;
+                    if (y >= TITLE_BAR_HEIGHT && y < ContentBottom && y >= btnY && y <= btnY + 24)
+                    {
+                        if (x >= rightX - 175 && x <= rightX - 145) newHoverMinus = i;
+                        if (x >= rightX - 80 && x <= rightX - 50) newHoverPlus = i;
+                        if (x >= rightX - 40 && x <= rightX) newHoverReset = i;
+                    }
+                }
+
+                GetAdaptivePersonalizeCards(out var mediaCard, out var specCard, out _);
+                if (y >= TITLE_BAR_HEIGHT && y < ContentBottom)
+                {
+                    newHoveredMediaPersReset = MediaPersResetRect(mediaCard).Contains(x, y);
+                    newHoveredMediaSlider = HitMediaPersSlider(mediaCard, x, y);
+                    newHoveredSpectrumPersReset = SpectrumPersResetRect(specCard).Contains(x, y);
+                    newHoveredSpectrumBand = HitSpectrumBandSegment(specCard, x, y);
+                    newHoveredSpectrumSlider = HitSpectrumPersSlider(specCard, x, y);
                 }
             }
 
@@ -855,6 +900,11 @@ namespace NotchPeninsula
                 newHoveredGlassReset != _hoveredGlassReset ||
                 immersiveHovered != _immersiveToggleHovered ||
                 rhythmHovered != _rhythmToggleHovered ||
+                newHoveredMediaSlider != _hoveredMediaSlider ||
+                newHoveredMediaPersReset != _hoveredMediaPersReset ||
+                newHoveredSpectrumSlider != _hoveredSpectrumSlider ||
+                newHoveredSpectrumBand != _hoveredSpectrumBand ||
+                newHoveredSpectrumPersReset != _hoveredSpectrumPersReset ||
                 // ⚠️ 这一项漏掉过：它只在被比较的几个状态里"顺带"赋值，
                 //    于是鼠标只停在这一行时整块 if 不成立 → 悬停永远不更新，
                 //    表现为「控件画得出来、高亮不亮、点了没反应」。
@@ -952,6 +1002,11 @@ namespace NotchPeninsula
                 _hoveredGlassReset = newHoveredGlassReset;
                 _immersiveToggleHovered = immersiveHovered;
                 _rhythmToggleHovered = rhythmHovered;
+                _hoveredMediaSlider = newHoveredMediaSlider;
+                _hoveredMediaPersReset = newHoveredMediaPersReset;
+                _hoveredSpectrumSlider = newHoveredSpectrumSlider;
+                _hoveredSpectrumBand = newHoveredSpectrumBand;
+                _hoveredSpectrumPersReset = newHoveredSpectrumPersReset;
                 _mediaExpToggleHovered = newMediaExpToggleHovered;
                 _appLaunchToggleHovered = newAppLaunchToggleHovered;
                 _monitorDropdownHovered = newMonitorDropdownHovered;

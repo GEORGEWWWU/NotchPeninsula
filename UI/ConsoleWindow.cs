@@ -1130,7 +1130,7 @@ namespace NotchPeninsula
 
         // ---- 下拉切换：展开着 A 时点到 B 的框，收起 A 并展开 B ----
         // 只靠「点外部收起」那条分支会把这一下直接吃掉，表现为第二下点了没反应。
-        private enum DropdownKind { None, ToastMode, ToastSound, Volume, Platform, MatchMode, App, Monitor, DisplayMode, Scene, Theme, Material, Opacity, RhythmColor }
+        private enum DropdownKind { None, ToastMode, ToastSound, Volume, Platform, MatchMode, App, Monitor, DisplayMode, Scene, Theme, Material, Opacity, RhythmColor, SpectrumColor }
 
         private DropdownKind HitDropdownTrigger(int x, int y)
         {
@@ -1175,7 +1175,7 @@ namespace NotchPeninsula
             }
             else if (_selectedTab == 5)
             {
-                if (y >= ContentBottom) return DropdownKind.None;
+                if (y < TITLE_BAR_HEIGHT || y >= ContentBottom) return DropdownKind.None;
                 if (!Renderer.IslandLiquidGlass && PersonalizeDropdownBox(DropdownKind.Theme).Contains(x, y))
                     return DropdownKind.Theme;
                 if (!Renderer.MediaBackgroundNeedsAcrylic && PersonalizeDropdownBox(DropdownKind.Material).Contains(x, y))
@@ -1184,6 +1184,8 @@ namespace NotchPeninsula
                     return DropdownKind.RhythmColor;
                 if (ShowOpacityCard && PersonalizeDropdownBox(DropdownKind.Opacity).Contains(x, y))
                     return DropdownKind.Opacity;
+                if (PersonalizeDropdownBox(DropdownKind.SpectrumColor).Contains(x, y))
+                    return DropdownKind.SpectrumColor;
             }
             return DropdownKind.None;
         }
@@ -1209,6 +1211,7 @@ namespace NotchPeninsula
                 case DropdownKind.Material:
                 case DropdownKind.RhythmColor:
                 case DropdownKind.Opacity:
+                case DropdownKind.SpectrumColor:
                     _personalizeDropdownOpen = kind;
                     break;
                 case DropdownKind.Monitor: _monitorDropdownOpen = true; break;
@@ -1774,7 +1777,7 @@ namespace NotchPeninsula
 
                 case Win32.WM_MOUSELEAVE:
                     _trackingSidebarMouse = false;
-                    if (!_dragMoving && _draggedGlassParam < 0)
+                    if (!_dragMoving && _draggedGlassParam < 0 && _draggedMediaSlider < 0 && _draggedSpectrumSlider < 0)
                         OnMouseMove(-1, -1, false);
                     break;
 
@@ -1788,9 +1791,11 @@ namespace NotchPeninsula
                 }
 
                 case Win32.WM_CAPTURECHANGED:
-                    if (_draggedGlassParam >= 0)
+                    if (_draggedGlassParam >= 0 || _draggedMediaSlider >= 0 || _draggedSpectrumSlider >= 0)
                     {
                         _draggedGlassParam = -1;
+                        _draggedMediaSlider = -1;
+                        _draggedSpectrumSlider = -1;
                         SyncHoverFromCursor();
                         Render();
                     }
@@ -1898,6 +1903,19 @@ namespace NotchPeninsula
                             // 滚动后光标下的行号与控件位置都变了，必须重算悬停，
                             // 否则紧接着的点击会拿旧下标命中错误的条目。
                             NotifyScrolled();   // 滚动条显形（停手后自动淡出）
+                            SyncHoverFromCursor();
+                            Render();
+                        }
+                        return IntPtr.Zero;
+                    }
+
+                    if (_selectedTab == 5)
+                    {
+                        if (_personalizeDropdownOpen != DropdownKind.None) return IntPtr.Zero;
+                        int steps = (short)((wParam.ToInt64() >> 16) & 0xFFFF) / 120;
+                        if (steps != 0 && ScrollPersonalizePage(steps * PERSONALIZE_WHEEL_STEP))
+                        {
+                            NotifyScrolled();
                             SyncHoverFromCursor();
                             Render();
                         }

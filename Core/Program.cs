@@ -199,6 +199,7 @@ namespace NotchPeninsula
                     Renderer.IslandImmersiveMode = (int)key.GetValue("IslandImmersiveMode", 0) != 0;
                     Renderer.MediaRhythmEnabled = (int)key.GetValue(Renderer.MediaRhythmEnabledKey, 0) != 0;
                     Renderer.MediaRhythmColor = (Renderer.MediaRhythmColorMode)(int)key.GetValue(Renderer.MediaRhythmColorKey, 0);
+                    Renderer.LoadMediaPersonalizeSettings(key);
                     Renderer.IslandMaterialIndex = pluginBackground ? 3 : glass ? 2 : acrylic ? 1 : 0;
                     // 液态玻璃下主题固定「自动」（见 Renderer.ThemeMode / IslandMaterialIndex）：
                     // 注册表里的旧值顺手改写，下次启动读到的就是钳制后的结果。

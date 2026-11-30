@@ -1551,11 +1551,15 @@ namespace NotchPeninsula
         // 页签：个性化中心
         private void RenderTabPersonalize(SKCanvas canvas)
         {
+            float maxScroll = GetPersonalizeMaxScroll();
+            _personalizeScroll = Math.Clamp(_personalizeScroll, 0f, maxScroll);
+            float page = -_personalizeScroll;
+
             // 这三项都是自动调整的，留着只会让人以为要手动设。
             void DrawMultiCard(float yOffset, string[] subLabels, int[] indices)
             {
                 float cardHeight = 12 + subLabels.Length * 34 + 2;   // 上下各 12（末行按钮底 138，卡高 150）
-                var cardRect = new SKRect(RightColumnLeft, TITLE_BAR_HEIGHT + yOffset, WIDTH - CONTENT_RM, TITLE_BAR_HEIGHT + yOffset + cardHeight);
+                var cardRect = new SKRect(RightColumnLeft, TITLE_BAR_HEIGHT + yOffset + page, WIDTH - CONTENT_RM, TITLE_BAR_HEIGHT + yOffset + cardHeight + page);
                 DrawSettingsCard(canvas, cardRect);
 
                 for (int i = 0; i < subLabels.Length; i++)
@@ -1595,7 +1599,7 @@ namespace NotchPeninsula
             }
 
             // 绘制新增的主题卡片
-            float themeY = TITLE_BAR_HEIGHT + THEME_CARD_Y;
+            float themeY = TITLE_BAR_HEIGHT + THEME_CARD_Y + page;
             DrawSettingsCard(canvas, new SKRect(CONTENT_L, themeY, LeftColumnRight, themeY + THEME_CARD_H));
 
             canvas.DrawText("刘海 / 灵动岛主题", CONTENT_TEXT_X, themeY + 26, _uiTextPaint);
@@ -1618,17 +1622,17 @@ namespace NotchPeninsula
                 CONTENT_TEXT_X, themeY + MAT_SUB_DY, _subTextPaint);
             DrawPersonalizeDropdown(canvas, DropdownKind.Material, enabled: !Renderer.MediaBackgroundNeedsAcrylic);
 
-            DrawSettingsCard(canvas, new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + IMMERSIVE_CARD_Y,
-                LeftColumnRight, TITLE_BAR_HEIGHT + RHYTHM_ROW_Y + TOGGLE_CARD_H));
-            DrawToggleRow(canvas, IMMERSIVE_CARD_Y, "沉浸模式", "使用专辑封面作为灵动岛背景",
+            DrawSettingsCard(canvas, new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + IMMERSIVE_CARD_Y + page,
+                LeftColumnRight, TITLE_BAR_HEIGHT + RHYTHM_ROW_Y + TOGGLE_CARD_H + page));
+            DrawToggleRow(canvas, IMMERSIVE_CARD_Y + page, "沉浸模式", "使用专辑封面作为灵动岛背景",
                 Renderer.IslandImmersiveMode, _immersiveToggleHovered, cardRight: LeftColumnRight, textLeft: CONTENT_TEXT_X);
-            DrawToggleRow(canvas, RHYTHM_ROW_Y, "背景律动", "随音乐低频变化",
+            DrawToggleRow(canvas, RHYTHM_ROW_Y + page, "背景律动", "随音乐低频变化",
                 Renderer.MediaRhythmEnabled, _rhythmToggleHovered, cardRight: LeftColumnRight, textLeft: CONTENT_TEXT_X);
             DrawPersonalizeDropdown(canvas, DropdownKind.RhythmColor);
 
             if (ShowOpacityCard)
             {
-                float opaY = TITLE_BAR_HEIGHT + OPACITY_CARD_Y;
+                float opaY = TITLE_BAR_HEIGHT + OPACITY_CARD_Y + page;
                 DrawSettingsCard(canvas, new SKRect(CONTENT_L, opaY, LeftColumnRight, opaY + OPACITY_CARD_H));
                 canvas.DrawText("背景透明度", CONTENT_TEXT_X, opaY + 29f, _uiTextPaint);
                 DrawPersonalizeDropdown(canvas, DropdownKind.Opacity);
@@ -1637,7 +1641,7 @@ namespace NotchPeninsula
 
             if (Renderer.IslandLiquidGlass)
             {
-                float gY = TITLE_BAR_HEIGHT + GLASS_CARD_Y;
+                float gY = TITLE_BAR_HEIGHT + GLASS_CARD_Y + page;
                 var gRect = new SKRect(RightColumnLeft, gY, WIDTH - CONTENT_RM, gY + GlassCardH);
                 DrawSettingsCard(canvas, gRect);
 
@@ -1650,6 +1654,17 @@ namespace NotchPeninsula
 
                 for (int index = 0; index < GlassMaterial.Keys.Length; index++)
                     DrawGlassSlider(canvas, index);
+            }
+
+            GetAdaptivePersonalizeCards(out var mediaCard, out var specCard, out float contentBottom);
+            RenderMediaPersonalizeCard(canvas, mediaCard);
+            RenderSpectrumPersonalizeCard(canvas, specCard);
+
+            if (maxScroll > 0f)
+            {
+                float visibleH = ContentBottom - TITLE_BAR_HEIGHT;
+                DrawScrollBar(canvas, WIDTH - 8f, TITLE_BAR_HEIGHT + 4f, visibleH - 8f,
+                    visibleH / (contentBottom + CARD_BOTTOM_PAD), _personalizeScroll / maxScroll, minThumbH: 24f);
             }
         }
 
@@ -2581,8 +2596,9 @@ namespace NotchPeninsula
             {
                 var box = PersonalizeDropdownBox(_personalizeDropdownOpen);
                 var (options, selected) = PersonalizeDropdownOptions(_personalizeDropdownOpen);
-                RenderDropdownList(canvas, box.Left, box.Bottom + 2f, box.Width,
-                    options, selected, _hoveredPersonalizeOption, dimmedIndex: -1);
+                bool upward = PersonalizeDropdownOpensUpward(box, options.Length);
+                RenderDropdownList(canvas, box.Left, upward ? box.Top : box.Bottom + 2f, box.Width,
+                    options, selected, _hoveredPersonalizeOption, dimmedIndex: -1, upward: upward);
             }
 
             if (_selectedTab == 2 && _dropdownOpen)

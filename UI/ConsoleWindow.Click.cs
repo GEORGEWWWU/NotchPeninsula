@@ -254,6 +254,10 @@ namespace NotchPeninsula
                     Renderer.MediaRhythmColor = (Renderer.MediaRhythmColorMode)option;
                     Program.SaveSetting(Renderer.MediaRhythmColorKey, option);
                     break;
+                case DropdownKind.SpectrumColor:
+                    Renderer.SpectrumColorMode = (Renderer.MediaSpectrumColorMode)option;
+                    Program.SaveSetting(Renderer.SpectrumColorModeKey, option);
+                    break;
                 case DropdownKind.Opacity:
                     if (Renderer.MediaBackgroundNeedsAcrylic)
                     {
@@ -341,14 +345,17 @@ namespace NotchPeninsula
             }
 
             int index = HitGlassTrack(x, y);
-            if (index < 0) return false;
+            if (index >= 0)
+            {
+                _draggedGlassParam = _hoveredGlassParamIndex = index;
+                _hoveredGlassParamLevel = GlassLevelAt(index, x);
+                Win32.SetCapture(hwnd);
+                ApplyGlassLevel(index, _hoveredGlassParamLevel);
+                Render();
+                return true;
+            }
 
-            _draggedGlassParam = _hoveredGlassParamIndex = index;
-            _hoveredGlassParamLevel = GlassLevelAt(index, x);
-            Win32.SetCapture(hwnd);
-            ApplyGlassLevel(index, _hoveredGlassParamLevel);
-            Render();
-            return true;
+            return HandleAdaptivePersonalizeClick(hwnd, x, y);
         }
 
         // 鼠标左键按下：整窗点击分派。

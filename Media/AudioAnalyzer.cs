@@ -14,12 +14,13 @@ namespace NotchPeninsula
         private const double DataSilenceTimeoutMs = 1500d;
         private const int DeviceProbeIntervalMs = 10000;
 
-        private float[] _frontBars = new float[5];
-        private float[] _backBars = new float[5];
-        private float[] _tempBars = new float[5];
+        public const int MaxBands = 6;
+        private float[] _frontBars = new float[MaxBands];
+        private float[] _backBars = new float[MaxBands];
+        private float[] _tempBars = new float[MaxBands];
 
-        // 5个频率点对应的 Goertzel 递推状态
-        private readonly (float coeff, float q0, float q1, float q2, float weight)[] _state = new (float, float, float, float, float)[5];
+        // 6个频率点对应的 Goertzel 递推状态
+        private readonly (float coeff, float q0, float q1, float q2, float weight)[] _state = new (float, float, float, float, float)[MaxBands];
         private int _sampleCount = 0;
         private int _channels;
         private int _decimationFactor;
@@ -400,10 +401,10 @@ namespace NotchPeninsula
             _decimationFactor = Math.Max(1, format.SampleRate / TargetSampleRate);
             int actualSampleRate = format.SampleRate / _decimationFactor;
 
-            float[] targetFreqs = { 80f, 250f, 600f, 1500f, 3500f };
-            float[] weights = { 1.0f, 1.8f, 2.8f, 4.5f, 6.5f };
+            float[] targetFreqs = { 70f, 180f, 420f, 950f, 2000f, 3600f };
+            float[] weights = { 1.0f, 1.5f, 2.3f, 3.6f, 5.2f, 6.8f };
 
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < MaxBands; i++)
             {
                 float freq = Math.Min(targetFreqs[i], actualSampleRate / 2.2f);
                 float k = MathF.Round(freq * 256f / actualSampleRate);
@@ -428,8 +429,8 @@ namespace NotchPeninsula
             {
                 float sample = buffer.FloatBuffer[i]; // 取单声道 (Left)
 
-                // 跑 5 路 Goertzel
-                for (int j = 0; j < 5; j++)
+                // 跑 6 路 Goertzel
+                for (int j = 0; j < MaxBands; j++)
                 {
                     ref var s = ref _state[j];
                     float q0 = sample + s.coeff * s.q1 - s.q2;
@@ -441,7 +442,7 @@ namespace NotchPeninsula
                 {
                     float maxValThisFrame = 0f;
 
-                    for (int j = 0; j < 5; j++)
+                    for (int j = 0; j < MaxBands; j++)
                     {
                         ref var s = ref _state[j];
                         // 计算原始能量
@@ -451,7 +452,7 @@ namespace NotchPeninsula
                         float val = (MathF.Sqrt(Math.Max(0, power)) / 256f) * 20f * s.weight;
                         _tempBars[j] = val;
 
-                        // 找出这 5 根柱子里的最大值
+                        // 找出这 6 根柱子里的最大值
                         if (val > maxValThisFrame)
                             maxValThisFrame = val;
 
@@ -471,15 +472,15 @@ namespace NotchPeninsula
                     float dynamicGain = Math.Clamp(0.9f / safePeak, 1f, 30f);
 
                     // 4. 应用动态增益，并进行最终裁剪
-                    for (int j = 0; j < 5; j++)
+                    for (int j = 0; j < MaxBands; j++)
                     {
                         _tempBars[j] = Math.Clamp(_tempBars[j] * dynamicGain, 0f, 1f);
                     }
 
                     // 无锁双缓冲原子交换
-                    Array.Copy(_tempBars, _backBars, 5);
+                    Array.Copy(_tempBars, _backBars, MaxBands);
                     var oldFront = Interlocked.Exchange(ref _frontBars, _backBars);
-                    Array.Clear(oldFront, 0, 5); // 回收并清空旧 Buffer
+                    Array.Clear(oldFront, 0, MaxBands); // 回收并清空旧 Buffer
                     _backBars = oldFront;
                 }
             }
@@ -487,9 +488,9 @@ namespace NotchPeninsula
 
         private void ClearBars()
         {
-            Array.Clear(_backBars, 0, 5);
+            Array.Clear(_backBars, 0, MaxBands);
             var oldFront = Interlocked.Exchange(ref _frontBars, _backBars);
-            Array.Clear(oldFront, 0, 5);
+            Array.Clear(oldFront, 0, MaxBands);
             _backBars = oldFront;
         }
 

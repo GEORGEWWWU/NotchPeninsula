@@ -17,7 +17,7 @@ namespace NotchPeninsula
         private const float MediaPanelCoverSize = 54f;
 
         internal static SKRect MediaPanelCoverRect(float panelLeft)
-            => SKRect.Create(panelLeft + MediaPanelInset, MediaPanelCoverTop, MediaPanelCoverSize, MediaPanelCoverSize);
+            => SKRect.Create(panelLeft + MediaPanelInset + MediaCoverOffsetX, MediaPanelCoverTop + MediaCoverOffsetY, MediaPanelCoverSize, MediaPanelCoverSize);
 
         /// <summary>
         /// 实况窗展开面板里的封面双击命中（面板局部坐标）。
@@ -143,26 +143,32 @@ namespace NotchPeninsula
             _hitDraft.MediaR = geometry.AnchorRight;
             RegisterMediaBlock(geometry.ZoneLeft, geometry.AnchorRight);
 
+            float prevTextSize = _textPaint.TextSize;
+            float mediaTextSize = Math.Max(9f, 12.5f + MediaFontSizeOffset);
+            _textPaint.TextSize = mediaTextSize;
+            var mediaMetrics = _textPaint.FontMetrics;
+            float mediaTextHeight = mediaMetrics.Descent - mediaMetrics.Ascent;
             _textPaint.Color = _currentTextColor.WithAlpha(alpha);
 
-            float textY = (currentHeight - _cachedMediaTextHeight) / 2 - _cachedMediaTextTop + 0.3f + textOffsetY;
-            float textX = geometry.ContentLeft;
+            float textY = (currentHeight - mediaTextHeight) / 2f - mediaMetrics.Ascent + 0.3f + textOffsetY + MediaTextOffsetY;
+            float baseContentX = geometry.ContentLeft;
+            float textX = baseContentX + MediaTextOffsetX;
 
             float thumbSize = MediaInlineCoverSize(currentHeight);
             float thumbY = (currentHeight - thumbSize) / 2f;
-            var thumbRect = SKRect.Create(textX, thumbY, thumbSize, thumbSize);
+            var thumbRect = SKRect.Create(baseContentX + MediaCoverOffsetX, thumbY + MediaCoverOffsetY, thumbSize, thumbSize);
             RegisterMediaCover(thumbRect);
 
             var thumb = media.Thumbnail;
             if (thumb != null)
             {
-                const float thumbRadius = 7f;
+                float thumbRadius = Math.Clamp(MediaCoverRadius * 0.5f, 0f, thumbSize / 2f);
                 canvas.Save();
                 _clipPath.Rewind(); _clipPath.AddRoundRect(thumbRect, thumbRadius, thumbRadius);
                 canvas.ClipPath(_clipPath, SKClipOperation.Intersect, true);
                 canvas.DrawBitmap(thumb, thumbRect, _highQualitySampling);
                 canvas.Restore();
-                textX = thumbRect.Right + 10f;
+                textX = baseContentX + thumbSize + 10f + MediaTextOffsetX;
             }
 
             // 文字右界：悬停出按钮时让到按钮块左侧、常态让到频谱左侧。
@@ -193,6 +199,7 @@ namespace NotchPeninsula
             }
 
             canvas.Restore();   // 结束文字裁切
+            _textPaint.TextSize = prevTextSize;
 
             if (isHovered && MediaInteractionMode == 0)
             {
@@ -210,14 +217,19 @@ namespace NotchPeninsula
                 // 复原：下面别处还会用全局图标色
                 _mediaIconPaint.Color = _currentTextColor.WithAlpha(alpha);
             }
-            else if (bars != null)
+            else if (bars is { Length: > 0 })
             {
-                float barWidth = 2f, spacing = 2.8f, maxH = 16f, totalBarWidth = 21.2f;
+                int bandCount = Math.Min(SpectrumBandCount, bars.Length);
+                float barWidth = 2f;
+                float spacing = bandCount >= 6 ? 2.4f : 2.8f;
+                float maxH = 16f;
+                float totalBarWidth = bandCount * barWidth + (bandCount - 1) * spacing;
                 float spectrumX = geometry.AnchorRight - 16f - totalBarWidth;
-                _barPaint.Color = SKColors.White.WithAlpha(alpha);
-                for (int i = 0; i < 5; i++)
+                for (int i = 0; i < bandCount; i++)
                 {
-                    float h = Math.Max(2f, bars[i] * maxH); float y = (currentHeight - h) / 2f;
+                    _barPaint.Color = ResolveSpectrumBarColor(i, bandCount, media.Thumbnail, media.CoverGeneration, alpha);
+                    float h = Math.Max(2f, bars[i] * maxH);
+                    float y = (currentHeight - h) / 2f;
                     canvas.DrawRoundRect(new SKRect(spectrumX + i * (barWidth + spacing), y, spectrumX + i * (barWidth + spacing) + barWidth, y + h), 1.5f, 1.5f, _barPaint);
                 }
             }
@@ -282,7 +294,7 @@ namespace NotchPeninsula
                 RegisterMediaCover(coverRect);
             }
 
-            const float coverRadius = 14f;
+            float coverRadius = Math.Clamp(MediaCoverRadius, 0f, MediaPanelCoverSize / 2f);
             var cover = media.Thumbnail;
             if (cover != null)
             {
@@ -308,18 +320,20 @@ namespace NotchPeninsula
             }
 
             // 双行文字：左右都用真裁切收口（右侧让给频谱，左侧挡住跑马灯，别让标题滚到封面上）。
-            var spectrum = SKRect.Create(right - MediaPanelInset - 34f, coverRect.Top + 2f, 34f, 28f);
-            float textStartX = coverRect.Right + 14f;
+            var spectrum = SKRect.Create(right - MediaPanelInset - 34f, MediaPanelCoverTop + 2f, 34f, 28f);
+            float textClipLeft = left + MediaPanelInset + MediaPanelCoverSize + 14f;
+            float textStartX = textClipLeft + MediaTextOffsetX;
             float titleViewRight = spectrum.Left - 12f;
-            float titleBaseline = coverRect.MidY - 6f;
+            float coverBaseMidY = MediaPanelCoverTop + MediaPanelCoverSize / 2f;
+            float titleBaseline = coverBaseMidY - 6f + MediaTextOffsetY;
             bool isLyricDisplay = !string.IsNullOrEmpty(_lastLyric);
-            float subBaseline = coverRect.MidY + (isLyricDisplay ? 15f : 13f);
+            float subBaseline = coverBaseMidY + (isLyricDisplay ? 15f : 13f) + MediaTextOffsetY;
 
             canvas.Save();
-            canvas.ClipRect(new SKRect(textStartX, 0f, titleViewRight, coverRect.Bottom + 5f), SKClipOperation.Intersect, true);
+            canvas.ClipRect(new SKRect(textClipLeft, 0f, titleViewRight, MediaPanelCoverTop + MediaPanelCoverSize + 14f), SKClipOperation.Intersect, true);
 
             _titlePaint.Color = _currentTextColor.WithAlpha(alpha);
-            _titlePaint.TextSize = 16f;
+            _titlePaint.TextSize = Math.Max(11f, 16f + MediaFontSizeOffset);
 
             // 标题超长：向左匀速滚，滚完整条 + 几个空格后接下一轮。
             // 可视宽度与上面的裁切线同源，避免文字滚到频谱底下才被切掉的观感。
@@ -350,9 +364,9 @@ namespace NotchPeninsula
             }
 
             // 歌词切换时的位移限制在副标题行，避免两行歌词滑过歌名。
-            canvas.ClipRect(new SKRect(textStartX, titleBaseline + 3f, titleViewRight, coverRect.Bottom + 5f));
+            canvas.ClipRect(new SKRect(textClipLeft, titleBaseline + 3f, titleViewRight, MediaPanelCoverTop + MediaPanelCoverSize + 14f));
             _bodyPaint.Color = _currentSubTextColor.WithAlpha(alpha);
-            _bodyPaint.TextSize = 12.5f;
+            _bodyPaint.TextSize = Math.Max(9f, 12.5f + MediaFontSizeOffset * 0.75f);
             string displaySub = isLyricDisplay ? _lastLyric : _lastMediaArtist;
             string displaySubTrans = isLyricDisplay ? _lastLyricTrans : "";
 
@@ -381,13 +395,16 @@ namespace NotchPeninsula
 
             canvas.Restore();   // 结束文字裁切
 
-            if (bars is { Length: >= 5 })
+            if (bars is { Length: > 0 })
             {
-                _barPaint.Color = SKColors.White.WithAlpha(alpha);
-                for (int i = 0; i < 5; i++)
+                int bandCount = Math.Min(SpectrumBandCount, bars.Length);
+                float step = bandCount >= 6 ? 4.2f : 4.5f;
+                float startX = spectrum.MidX - ((bandCount - 1) * step) / 2f - 1f;
+                for (int i = 0; i < bandCount; i++)
                 {
+                    _barPaint.Color = ResolveSpectrumBarColor(i, bandCount, media.Thumbnail, media.CoverGeneration, alpha);
                     float h = Math.Clamp(bars[i] * 16f, 2f, 16f);
-                    float x = spectrum.MidX + (i - 2) * 4.5f - 1f;
+                    float x = startX + i * step;
                     canvas.DrawRoundRect(SKRect.Create(x, spectrum.MidY - h / 2f, 2f, h), 1f, 1f, _barPaint);
                 }
             }
