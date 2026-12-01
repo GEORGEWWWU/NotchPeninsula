@@ -30,6 +30,16 @@
 
 </div>
 
+## 🆕 第三代灵动岛
+
+经过前两代灵动岛，NSD、NPS（本项目）的迭代，我决定用 Rust 做第三代灵动岛，弥补以前的遗憾，以及实现那些看似触手可及的功能。
+
+**第三代灵动岛 Wacisland 使用 Rust + D3D11 开发， 延续了 "极致性能、极低内存占用" 的核心理念，100% GPU硬件加速，彻底告别 WebView 内存膨胀与 CPU 软件渲染卡顿。**
+
+🔗 项目链接：[https://github.com/GEORGEWWWU/Wacisland](https://github.com/GEORGEWWWU/Wacisland)
+
+👉 Wacisland 处于初期开发阶段，还处于可用但不稳定的状态，想尝鲜的朋友可以试试，但需要稳定的朋友还请慢慢关注这个新项目。
+
 ## 项目概览
 
 NotchPeninsula 是面向 Win 10/11 的「刘海屏」桌面小组件，基于 Win32 + SkiaSharp + NAudio：在桌面顶部生成一条轻量透明悬浮区域，集中承载系统媒体、通知与音频可视化。
