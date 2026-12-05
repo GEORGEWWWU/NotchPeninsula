@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -921,10 +922,48 @@ namespace NotchPeninsula
             return MatchesTargetPlatform(id) ? 3 : 0;
         }
 
+        // 全局屏蔽：这些软件永不参与媒体接管（不进岛体、不进手动锁定列表）。
         private static bool IsGloballyBlockedApp(string id) =>
             (id.Contains("douyin", StringComparison.OrdinalIgnoreCase)
-             || id.Contains("wechatappex", StringComparison.OrdinalIgnoreCase))
+             || id.Contains("wechatappex", StringComparison.OrdinalIgnoreCase)
+             || id.Contains("qqlive", StringComparison.OrdinalIgnoreCase)   // 某些版本可能直接暴露 exe 名
+             || IsTencentVideoWebViewSession(id))
             && !id.Contains("justsolo", StringComparison.OrdinalIgnoreCase);
+
+        // 腾讯视频 PC 用 WebView2 承载，SMTC 的 SourceAppUserModelId 只有 "msedgewebview2.exe"，
+        // 拿不到 QQLive 之类的字样（实测日志：[应用图标] msedgewebview2.exe）。
+        // 单看 appId 无法与别的 WebView2 应用区分，所以再要求 QQLive.exe 正在运行 ——
+        // 腾讯视频在跑时它的会话才会存在，退出后会话也随之消失。
+        // 进程枚举缓存 3 秒：本方法在每帧会话筛选 / 排序里都会被调到。
+        private static readonly object _tencentGate = new();
+        private static bool _tencentRunning;
+        private static DateTime _tencentCheckedAt = DateTime.MinValue;
+
+        private static bool IsTencentVideoWebViewSession(string id)
+        {
+            if (!id.Contains("msedgewebview2", StringComparison.OrdinalIgnoreCase)) return false;
+
+            var now = DateTime.UtcNow;
+            lock (_tencentGate)
+            {
+                if ((now - _tencentCheckedAt).TotalSeconds >= 3)
+                {
+                    bool running = false;
+                    try
+                    {
+                        foreach (var p in Process.GetProcessesByName("QQLive"))
+                        {
+                            running = true;
+                            p.Dispose();
+                        }
+                    }
+                    catch { }
+                    _tencentRunning = running;
+                    _tencentCheckedAt = now;
+                }
+                return _tencentRunning;
+            }
+        }
 
         private static bool IsNeteaseAppId(string? id)
             => id != null
