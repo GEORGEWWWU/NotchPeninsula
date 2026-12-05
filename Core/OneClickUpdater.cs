@@ -12,8 +12,9 @@ namespace NotchPeninsula
     /// 替换脚本内容，等于白送一条提权路径。现在被提权的进程不读取任何用户可写文件。
     /// </para>
     /// <para>
-    /// 下载包落在目标 exe 同目录（*.new）：安装目录通常只有管理员可写，落盘期间无法被掉包；
+    /// 下载包落在目标 exe 同目录的随机临时名（每次 GUID）：安装目录通常只有管理员可写，落盘期间无法被掉包；
     /// 若目录本身可被普通用户写，攻击者本来就能直接替换 exe，不构成额外提权。
+    /// 用随机名而不是 $target 派生名，下载前也就无需删除任何既有文件。
     /// </para>
     /// </summary>
     internal static class OneClickUpdater
@@ -90,16 +91,18 @@ namespace NotchPeninsula
             ps.AppendLine("$ErrorActionPreference='SilentlyContinue'");
             ps.AppendLine("[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12");
             ps.AppendLine("$target='" + PsLiteral(target) + "'");
-            ps.AppendLine("$pending=$target + '.new'");
+            // 随机临时名，且只放在目标同目录 —— 不再用「$target + '.new'」这种可被推导的名字。
+            // 提权进程在下载前不会删除任何既有文件，因此不存在「$target 被指向关键文件 → 误删」的路径。
+            ps.AppendLine("$dir=[IO.Path]::GetDirectoryName($target)");
+            ps.AppendLine("$pending=Join-Path $dir ('.nps-update-' + [guid]::NewGuid().ToString('N') + '.tmp')");
             ps.AppendLine("$image=[IO.Path]::GetFileName($target)");
             ps.AppendLine("Write-Host 'Downloading latest version, please wait...'");
-            ps.AppendLine("Remove-Item -LiteralPath $pending -Force");
             ps.AppendLine("$ok=$false");
             // 固定优先 edgeone，失败再回退另一个镜像。
             ps.AppendLine("foreach($u in @('" + PsLiteral(url1) + "','" + PsLiteral(url2) + "')){");
             ps.AppendLine("  try{ Invoke-WebRequest -Uri $u -OutFile $pending -UseBasicParsing -TimeoutSec 900");
             ps.AppendLine("       if((Get-Item -LiteralPath $pending).Length -gt 0){ $ok=$true; break } } catch { }");
-            ps.AppendLine("  Remove-Item -LiteralPath $pending -Force");
+            ps.AppendLine("  if(Test-Path -LiteralPath $pending){ Remove-Item -LiteralPath $pending -Force }");
             ps.AppendLine("}");
             ps.AppendLine("if(-not $ok){ Write-Host 'Download failed.'; Read-Host 'Press Enter to close' | Out-Null; exit 1 }");
             ps.AppendLine("Write-Host 'Replacing...'");

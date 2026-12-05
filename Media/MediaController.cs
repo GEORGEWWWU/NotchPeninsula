@@ -951,11 +951,9 @@ namespace NotchPeninsula
                     bool running = false;
                     try
                     {
-                        foreach (var p in Process.GetProcessesByName("QQLive"))
-                        {
-                            running = true;
-                            p.Dispose();
-                        }
+                        // GetProcessesByName 返回的是进程快照；这里只读元素个数、不触碰需要
+                        // 进程句柄的属性，因此没有句柄被打开，逐个 Dispose 是多余的空操作。
+                        running = Process.GetProcessesByName("QQLive").Length > 0;
                     }
                     catch { }
                     _tencentRunning = running;
