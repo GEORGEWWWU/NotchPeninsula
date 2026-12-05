@@ -74,11 +74,14 @@ namespace NotchPeninsula
             string image = Path.GetFileName(target);
             string temp = Path.Combine(Path.GetTempPath(), "nps-update-" + Guid.NewGuid().ToString("N") + ".exe");
 
+            // 单引号在 PowerShell 单引号字符串里要写成两个；URL 来自远端，不能直接拼。
+            static string PsLiteral(string value) => value.Replace("'", "''");
+
             // 固定优先 edgeone，失败再回退另一个镜像。
             var ps = new StringBuilder();
             ps.AppendLine("$ErrorActionPreference='SilentlyContinue'");
             ps.AppendLine("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12");
-            ps.AppendLine("try { Invoke-WebRequest -Uri '" + url1 + "' -OutFile $env:TMPF -UseBasicParsing } catch { try { Invoke-WebRequest -Uri '" + url2 + "' -OutFile $env:TMPF -UseBasicParsing } catch { } }");
+            ps.AppendLine("try { Invoke-WebRequest -Uri '" + PsLiteral(url1) + "' -OutFile $env:TMPF -UseBasicParsing } catch { try { Invoke-WebRequest -Uri '" + PsLiteral(url2) + "' -OutFile $env:TMPF -UseBasicParsing } catch { } }");
             File.WriteAllText(ps1Path, ps.ToString(), new UTF8Encoding(false));
 
             var sb = new StringBuilder();
