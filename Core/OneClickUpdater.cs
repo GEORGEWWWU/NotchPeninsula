@@ -5,8 +5,16 @@ using System.Text;
 namespace NotchPeninsula
 {
     /// <summary>
-    /// 一键更新：宿主立刻退出，把「下载 + 替换 + 重启」全部交给提权 cmd。
-    /// cmd 里用 PowerShell 依次尝试镜像，下载完成后杀进程、同名覆盖、启动新版本。
+    /// 一键更新：宿主立刻退出，把「下载 + 替换 + 重启」交给提权 PowerShell。
+    /// <para>
+    /// 这里刻意<b>不</b>落盘任何脚本：逻辑经 <c>-EncodedCommand</c> 随命令行传入。
+    /// 早先的写法把 .cmd/.ps1 写进 %TEMP% 再 runas 执行，同用户的低权限进程可以在 UAC 弹出前
+    /// 替换脚本内容，等于白送一条提权路径。现在被提权的进程不读取任何用户可写文件。
+    /// </para>
+    /// <para>
+    /// 下载包落在目标 exe 同目录（*.new）：安装目录通常只有管理员可写，落盘期间无法被掉包；
+    /// 若目录本身可被普通用户写，攻击者本来就能直接替换 exe，不构成额外提权。
+    /// </para>
     /// </summary>
     internal static class OneClickUpdater
     {
@@ -48,17 +56,19 @@ namespace NotchPeninsula
                 }
 
                 string tail = assetUrl[GitHubPrefix.Length..];
-                string cmdPath = WriteCmd(target, Mirrors[0] + tail, Mirrors[1] + tail);
+                string script = BuildUpdateScript(target, Mirrors[0] + tail, Mirrors[1] + tail);
 
                 Process.Start(new ProcessStartInfo
                 {
-                    FileName = "cmd.exe",
-                    Arguments = "/c \"" + cmdPath + "\"",
+                    FileName = "powershell.exe",
+                    // -EncodedCommand：脚本以 Base64(UTF-16LE) 随命令行传入，不产生任何临时脚本文件。
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand "
+                                + Convert.ToBase64String(Encoding.Unicode.GetBytes(script)),
                     UseShellExecute = true,
                     Verb = "runas",
                 });
 
-                Logger.Info("[一键更新] 已启动 cmd，宿主退出");
+                Logger.Info("[一键更新] 已启动提权 PowerShell，宿主退出");
                 Environment.Exit(0);
             }
             catch (Exception ex)
@@ -67,41 +77,38 @@ namespace NotchPeninsula
             }
         }
 
-        private static string WriteCmd(string target, string url1, string url2)
+        /// <summary>
+        /// 生成交给提权 PowerShell 执行的脚本（UTF-16LE 后 Base64，全程不落盘）。
+        /// 所有外部字符串一律走 <see cref="PsLiteral"/>，绝不能直接拼进脚本。
+        /// </summary>
+        private static string BuildUpdateScript(string target, string url1, string url2)
         {
-            string cmdPath = Path.Combine(Path.GetTempPath(), "NPS-update-" + Guid.NewGuid().ToString("N") + ".cmd");
-            string ps1Path = Path.ChangeExtension(cmdPath, ".ps1");
-            string image = Path.GetFileName(target);
-            string temp = Path.Combine(Path.GetTempPath(), "nps-update-" + Guid.NewGuid().ToString("N") + ".exe");
-
-            // 单引号在 PowerShell 单引号字符串里要写成两个；URL 来自远端，不能直接拼。
+            // PowerShell 单引号字符串里只有 ' 需要写成两个；$、`、% 等其余字符都是字面量。
             static string PsLiteral(string value) => value.Replace("'", "''");
 
-            // 固定优先 edgeone，失败再回退另一个镜像。
             var ps = new StringBuilder();
             ps.AppendLine("$ErrorActionPreference='SilentlyContinue'");
-            ps.AppendLine("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12");
-            ps.AppendLine("try { Invoke-WebRequest -Uri '" + PsLiteral(url1) + "' -OutFile $env:TMPF -UseBasicParsing } catch { try { Invoke-WebRequest -Uri '" + PsLiteral(url2) + "' -OutFile $env:TMPF -UseBasicParsing } catch { } }");
-            File.WriteAllText(ps1Path, ps.ToString(), new UTF8Encoding(false));
-
-            var sb = new StringBuilder();
-            sb.AppendLine("@echo off");
-            sb.AppendLine("title NPS Update");
-            sb.AppendLine($"set \"TMPF={temp}\"");
-            sb.AppendLine("echo Downloading latest version, please wait...");
-            sb.AppendLine($"powershell -NoProfile -ExecutionPolicy Bypass -File \"{ps1Path}\"");
-            sb.AppendLine("if not exist \"%TMPF%\" ( echo Download failed. & pause & exit /b 1 )");
-            sb.AppendLine("echo Replacing...");
-            sb.AppendLine($"taskkill /f /im \"{image}\" >nul 2>&1");
-            sb.AppendLine(":retry");
-            sb.AppendLine($"move /y \"%TMPF%\" \"{target}\" >nul 2>&1");
-            sb.AppendLine("if errorlevel 1 ( timeout /t 1 /nobreak >nul & goto retry )");
-            sb.AppendLine($"start \"\" \"{target}\"");
-            sb.AppendLine($"del \"{ps1Path}\" >nul 2>&1");
-            sb.AppendLine("del \"%~f0\" >nul 2>&1");
-
-            File.WriteAllText(cmdPath, sb.ToString(), new UTF8Encoding(false));
-            return cmdPath;
+            ps.AppendLine("[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12");
+            ps.AppendLine("$target='" + PsLiteral(target) + "'");
+            ps.AppendLine("$pending=$target + '.new'");
+            ps.AppendLine("$image=[IO.Path]::GetFileName($target)");
+            ps.AppendLine("Write-Host 'Downloading latest version, please wait...'");
+            ps.AppendLine("Remove-Item -LiteralPath $pending -Force");
+            ps.AppendLine("$ok=$false");
+            // 固定优先 edgeone，失败再回退另一个镜像。
+            ps.AppendLine("foreach($u in @('" + PsLiteral(url1) + "','" + PsLiteral(url2) + "')){");
+            ps.AppendLine("  try{ Invoke-WebRequest -Uri $u -OutFile $pending -UseBasicParsing -TimeoutSec 900");
+            ps.AppendLine("       if((Get-Item -LiteralPath $pending).Length -gt 0){ $ok=$true; break } } catch { }");
+            ps.AppendLine("  Remove-Item -LiteralPath $pending -Force");
+            ps.AppendLine("}");
+            ps.AppendLine("if(-not $ok){ Write-Host 'Download failed.'; Read-Host 'Press Enter to close' | Out-Null; exit 1 }");
+            ps.AppendLine("Write-Host 'Replacing...'");
+            // 文件名直接作为参数传给 taskkill，不经过 cmd 解析，& | 等字符不再有特殊含义。
+            ps.AppendLine("& taskkill.exe /f /im $image 2>$null | Out-Null");
+            ps.AppendLine("for($i=0;$i -lt 60;$i++){ if(-not (Test-Path -LiteralPath $pending)){ break } try{ Move-Item -LiteralPath $pending -Destination $target -Force -ErrorAction Stop }catch{ Start-Sleep -Milliseconds 500 } }");
+            ps.AppendLine("if(Test-Path -LiteralPath $pending){ Write-Host 'Replace failed: the file is still in use.'; Read-Host 'Press Enter to close' | Out-Null; exit 1 }");
+            ps.AppendLine("Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target))");
+            return ps.ToString();
         }
     }
 }
