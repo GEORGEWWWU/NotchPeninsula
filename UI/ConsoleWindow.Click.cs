@@ -847,6 +847,12 @@ namespace NotchPeninsula
                 Program.SaveSetting("LyricDelayOffset", MediaController.LyricDelayOffset);
                 Render();
             }
+            else if (_selectedTab == 2 && _dsousRefreshHovered)
+            {
+                // 后台拉取；失败只在卡片上写一行（不弹窗、不打断），已有规则照常生效。
+                _ = DeadSessionRules.RefreshAsync(manual: true);
+                Render();
+            }
             else if (_selectedTab == 2 && _hotkeyToggleHovered)
             {
                 _hotkeyHint = "";

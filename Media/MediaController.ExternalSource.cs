@@ -184,6 +184,55 @@ namespace NotchPeninsula
             return appId.Contains("bilibili", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// 取当前会话归属插件上报的状态（是否活跃 / 是否播放）。
+        /// 返回 false = 没有可用外部源，调用方不要把 ext.* 当证据。
+        /// </summary>
+        internal static bool TryGetExternalState(string? appId, out bool active, out bool playing)
+        {
+            active = false;
+            playing = false;
+            if (string.IsNullOrEmpty(appId)) return false;
+
+            lock (_externalSources)
+            {
+                for (int i = 0; i < _externalSources.Count; i++)
+                {
+                    var s = _externalSources[i];
+                    if (!SourceDrivesApp(s, appId)) continue;
+                    try { active = s.IsActive; playing = s.IsPlaying; } catch { return false; }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 取插件上报的播放器视图可见性。返回 false = 插件没有这个事实，调用方不要据此判死。
+        /// </summary>
+        internal static bool TryGetExternalView(string? appId, out bool visible)
+        {
+            visible = true;
+            if (string.IsNullOrEmpty(appId)) return false;
+
+            lock (_externalSources)
+            {
+                for (int i = 0; i < _externalSources.Count; i++)
+                {
+                    var s = _externalSources[i];
+                    if (!SourceDrivesApp(s, appId)) continue;
+                    try
+                    {
+                        if (!s.ViewKnown || !s.IsActive) return false;
+                        visible = s.ViewVisible;
+                        return true;
+                    }
+                    catch { return false; }
+                }
+            }
+            return false;
+        }
+
         /// <summary>给用户看的播放器名；不是网易云 / 酷狗时返回空串。推荐提示的文案用它。</summary>
         internal static string NeteaseKugouDisplayName(string? appId)
         {

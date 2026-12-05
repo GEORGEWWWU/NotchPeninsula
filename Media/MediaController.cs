@@ -410,7 +410,9 @@ namespace NotchPeninsula
             if (Interlocked.Exchange(ref _staleChecking, 1) == 1) return;
             try
             {
-                await CheckStaleSessionCore(immediate);
+                // 关键：判定会枚举窗口、读插件状态，绝不能跑在 UI 线程上
+                //（GetWindowText 对不泵消息的客户端会阻塞，托盘/快捷键就全卡死）。
+                await Task.Run(() => CheckStaleSessionCore(immediate)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -447,6 +449,13 @@ namespace NotchPeninsula
 
             if (staleId.Length > 0)
             {
+                // 规则引擎优先：规则说「不再是 stale」就立刻恢复，不再依赖内置窗口判据。
+                if (DeadSessionEngine.TryGetVerdict(BuildSessionFacts(staleId), out string ruling) && ruling != "stale")
+                {
+                    RecoverStale(staleId);
+                    return;
+                }
+
                 // 已判残留：只找「恢复」的证据。关键是必须确认「内容真的换了」——
                 // B站换视频的时序是「旧会话先抢报 Playing / 或整段消失，窗口标题立即变新，
                 // 新会话 2~3 秒后才带着新标题回来」。只凭 Playing 或会话在不在都放行得太早，
@@ -489,11 +498,7 @@ namespace NotchPeninsula
                 // 该进程窗口还在就说明不是真退出 —— 继续忽略，免得用旧标题闪一下。
                 if (!found && SessionValidity.HasVisibleWindow(staleId)) return;
 
-                Logger.Debug($"[媒体] 残留会话恢复（{staleId}）");
-                _staleAppId = "";
-                _staleTitle = "";
-                SessionValidity.Reset();
-                if (_manager != null) _ = UpdateSession(_manager);
+                RecoverStale(staleId);
                 return;
             }
 
@@ -508,9 +513,12 @@ namespace NotchPeninsula
             bool stale;
             try
             {
-                // 判据见 SessionValidity：跟踪类客户端只要还有一个「标题不含客户端名」的
-                // 可见内容窗口就算活着（暂停也算）；启动那一枪跳过迟滞立即判。
-                stale = SessionValidity.IsStale(appId, _trackTitle, immediate);
+                // 全部走在线规则：事实采集在 BuildSessionFacts，判定在 DeadSessionEngine。
+                // 没有匹配的 App 段 / fallback=legacy 时，才回落到内置兜底。
+                var facts = BuildSessionFacts(appId);
+                stale = DeadSessionEngine.TryGetVerdict(facts, out string ruling)
+                    ? ruling == "stale"
+                    : SessionValidity.IsStale(appId, _trackTitle, immediate, _isPlaying);
             }
             catch { return; }
 
@@ -519,6 +527,39 @@ namespace NotchPeninsula
             _staleAppId = appId;
             _staleTitle = _trackTitle;
             Logger.Debug($"[媒体] 判定会话残留（{appId}）→ 忽略，标题='{_trackTitle}'");
+            if (_manager != null) _ = UpdateSession(_manager);
+        }
+
+        private SessionFacts BuildSessionFacts(string appId)
+        {
+            // 多窗口：宿主管窗口判据，完全忽略插件的 view 事实（否则窗口被挡/最小化时
+            // 页面 visibilityState 会变 hidden，把「暂停」误判成「离开」）。
+            bool viewVisible = true;
+            bool viewKnown = !SessionValidity.HasPlayerWindow(appId)
+                             && TryGetExternalView(appId, out viewVisible);
+            bool hasExt = TryGetExternalState(appId, out bool extActive, out bool extPlaying);
+
+            return new SessionFacts
+            {
+                AppId = appId,
+                SmtcPresent = true,
+                SmtcPlaying = _isPlaying,
+                MediaTitle = _trackTitle,
+                ViewKnown = viewKnown,
+                ViewVisible = viewVisible,
+                ExtActive = hasExt && extActive,
+                ExtPlaying = hasExt && extPlaying,
+                Windows = SessionValidity.SnapshotWindows(appId),
+            };
+        }
+
+        private void RecoverStale(string staleId)
+        {
+            Logger.Debug($"[媒体] 残留会话恢复（{staleId}）");
+            _staleAppId = "";
+            _staleTitle = "";
+            SessionValidity.Reset();
+            DeadSessionEngine.Reset(staleId);
             if (_manager != null) _ = UpdateSession(_manager);
         }
 

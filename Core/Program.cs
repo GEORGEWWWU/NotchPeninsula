@@ -405,6 +405,11 @@ namespace NotchPeninsula
                 // 启动时异步静默检测更新，不阻塞主线程
                 UpdateManager.StartSilentCheck();
 
+                // 死会话规则：先同步读缓存 / 内置兜底（毫秒级），再后台静默拉一次。
+                // 失败不弹窗、不打扰：规则更新是「锦上添花」，不能拖慢或打断启动。
+                DeadSessionRules.Initialize();
+                DeadSessionRules.StartSilentRefresh();
+
                 var window = new NotchWindow();
                 window.WindowClicked += async (s, e) =>
                 {

@@ -80,14 +80,63 @@ namespace NotchPeninsula
             return hit;
         }
 
+        // 给规则引擎用的窗口快照（该 App 进程的全部顶层窗口）。
+        internal readonly record struct WindowSnapshot(bool Visible, bool Iconic, bool Foreground, string Title, string Class, int Width, int Height);
+
+        internal static List<WindowSnapshot> SnapshotWindows(string appId)
+        {
+            var list = new List<WindowSnapshot>();
+            if (!IsTrackedApp(appId)) return list;
+
+            uint[] pids = ClientPids();
+            if (pids.Length == 0) return list;
+
+            Win32.EnumWindows((hwnd, _) =>
+            {
+                if (Win32.GetWindowThreadProcessId(hwnd, out uint owner) == 0) return true;
+                if (Array.IndexOf(pids, owner) < 0) return true;
+
+                string title = WindowTitle(hwnd);
+                if (title.Length == 0) return true;
+
+                var cls = new StringBuilder(256);
+                Win32.GetClassName(hwnd, cls, cls.Capacity);
+                // 只要 Chromium 的顶层窗口；IME / 托盘 / 消息窗不算「播放器窗口」。
+                if (!cls.ToString().Contains("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)) return true;
+
+                Win32.GetWindowRect(hwnd, out Win32.RECT rect);
+
+                list.Add(new WindowSnapshot(
+                    Win32.IsWindowVisible(hwnd),
+                    Win32.IsIconic(hwnd),
+                    hwnd == Win32.GetForegroundWindow(),
+                    title,
+                    cls.ToString(),
+                    rect.Right - rect.Left,
+                    rect.Bottom - rect.Top));
+                return true;
+            }, IntPtr.Zero);
+
+            return list;
+        }
+
         // 判定某个会话是否为残留。内部做迟滞：连续 StaleConfirmTicks 次拿不到匹配窗口才返回 true，
         // 任何一次拿到都立即清零。
-        public static bool IsStale(string appId, string mediaTitle, bool immediate = false)
+        //
+        // playing = true 时直接算活着；单窗口模式（没有独立播放器窗口）则由 PlayerViewProbe
+        // 问播放器页面「是否显示在屏幕上」——暂停的视频页算可见，回到主界面算不可见。
+        public static bool IsStale(string appId, string mediaTitle, bool immediate = false, bool playing = false)
         {
             if (!IsTrackedApp(appId)) return false;
             if (mediaTitle.Length == 0) return false;   // 没有标题就无从比对，宁可不动
 
             string key = appId.ToLowerInvariant();
+
+            if (playing)
+            {
+                lock (_gate) _streak.Remove(key);
+                return false;
+            }
 
             // 只要还有内容窗口（标题不含客户端名）就算活着 —— 暂停也算。
             if (HasContentWindow(appId))
@@ -104,6 +153,40 @@ namespace NotchPeninsula
                 // 用不着等迟滞 2 次（那半秒正是旧标题闪一下的来源）。
                 return n >= (immediate ? 1 : StaleConfirmTicks);
             }
+        }
+
+        // 是否存在「独立播放器窗口」：同进程、Chromium 顶层窗口、标题非空且不含客户端名。
+        // 单窗口模式下播放器是内嵌视图，这里恒为 false。
+        public static bool HasPlayerWindow(string appId)
+        {
+            if (!IsTrackedApp(appId)) return false;
+
+            uint[] pids = ClientPids();
+            if (pids.Length == 0) return false;
+
+            bool hit = false;
+
+            Win32.EnumWindows((hwnd, _) =>
+            {
+                if (hit) return false;
+                if (Win32.GetWindowThreadProcessId(hwnd, out uint owner) == 0) return true;
+                if (Array.IndexOf(pids, owner) < 0) return true;
+
+                var cls = new StringBuilder(256);
+                Win32.GetClassName(hwnd, cls, cls.Capacity);
+                if (!cls.ToString().Contains("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)) return true;
+
+                string title = WindowTitle(hwnd);
+                if (title.Length == 0) return true;
+
+                foreach (string keyword in ClientNameKeywords)
+                    if (title.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+
+                hit = true;
+                return false;
+            }, IntPtr.Zero);
+
+            return hit;
         }
 
         // 播放中的会话直接算活着 —— 这是判据唯一的豁免口，也是迟滞计数的复位点。

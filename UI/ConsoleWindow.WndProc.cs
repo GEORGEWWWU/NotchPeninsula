@@ -536,8 +536,18 @@ namespace NotchPeninsula
                     Render();
                 }
 
-                bool newHotkeyToggleHovered = HitMediaHotkeyToggle(x, y, anyPopupOpen);
+                // 死会话规则卡的「更新数据源」按钮
+                var dsousBtn = DSOUS_BTN_RECT;
+                bool newDsousHovered = !anyPopupOpen
+                    && x >= dsousBtn.Left && x <= dsousBtn.Right
+                    && y >= dsousBtn.Top && y <= dsousBtn.Bottom;
+                if (newDsousHovered != _dsousRefreshHovered)
+                {
+                    _dsousRefreshHovered = newDsousHovered;
+                    Render();
+                }
 
+                bool newHotkeyToggleHovered = HitMediaHotkeyToggle(x, y, anyPopupOpen);
                 int newHoveredHotkeyRow = HitMediaHotkeyRow(x, y, anyPopupOpen);
 
                 if (newHotkeyToggleHovered != _hotkeyToggleHovered || newHoveredHotkeyRow != _hoveredHotkeyRow)

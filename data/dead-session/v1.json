@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "version": "2026.12.05.1",
+  "minHostVersion": "2.3.4",
+  "publishedAt": "2026-12-05T15:00:00+08:00",
+  "defaults": {
+    "fallback": "legacy",
+    "fetchTtlSeconds": 3600,
+    "confirmTicks": 2
+  },
+  "apps": [
+    {
+      "id": "bilibili",
+      "match": {
+        "appIdContains": ["bilibiliPC"]
+      },
+      "processNames": ["哔哩哔哩", "bilibili"],
+      "clientNameKeywords": ["哔哩哔哩", "bilibili"],
+      "rules": [
+        {
+          "id": "bili-plugin-authoritative",
+          "when": {
+            "fact": "ext.active",
+            "op": "eq",
+            "value": true
+          },
+          "verdict": "alive",
+          "confirmTicks": 0,
+          "reason": "B站插件正在上报有效会话（覆盖单窗口/多窗口/托盘/最小化）"
+        },
+        {
+          "id": "bili-smtc-playing",
+          "when": {
+            "fact": "smtc.playing",
+            "op": "eq",
+            "value": true
+          },
+          "verdict": "alive",
+          "confirmTicks": 0,
+          "reason": "SMTC 报告正在播放"
+        },
+        {
+          "id": "bili-content-window",
+          "when": {
+            "fact": "win.any",
+            "where": {
+              "visible": true,
+              "titleNonEmpty": true,
+              "titleNotContainsAny": ["哔哩哔哩", "bilibili"]
+            }
+          },
+          "verdict": "alive",
+          "confirmTicks": 0,
+          "reason": "存在可见内容窗口（多窗口模式）"
+        },
+        {
+          "id": "bili-media-title-window",
+          "when": {
+            "fact": "win.any",
+            "where": {
+              "visible": true,
+              "titleMatchesMedia": true
+            }
+          },
+          "verdict": "alive",
+          "confirmTicks": 0,
+          "reason": "可见窗口标题与当前媒体标题匹配"
+        },
+        {
+          "id": "bili-default-stale",
+          "when": {
+            "fact": "smtc.present",
+            "op": "eq",
+            "value": true
+          },
+          "verdict": "stale",
+          "confirmTicks": 2,
+          "reason": "播放 / 插件 / 内容窗口均无佐证"
+        }
+      ]
+    }
+  ]
+}
