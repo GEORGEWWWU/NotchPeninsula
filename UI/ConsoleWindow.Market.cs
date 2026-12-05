@@ -584,59 +584,46 @@ namespace NotchPeninsula
             return list;
         }
 
+        /// <summary>
+        /// 市场插件 ↔ 本地已安装插件。只认「完整身份键相等」，外加一条很窄的
+        /// 「版本 / 日期尾巴」规则（weather ↔ Weather_20261115093058），<b>绝不再做无边界互相包含</b>。
+        ///
+        /// <para>
+        /// 旧实现最后有一档「归一化互相包含」，weather 会命中 weather-liquid-glass：
+        /// 只装液态玻璃时原版天气也显示已安装，点「更新」还会把被误认的那一个卸载掉
+        /// （2.3.2 实证：日志里先卸载 Weather_*.dll，30 秒后才加载 Weather-Liquid-Glass）。
+        /// </para>
+        /// </summary>
         private PluginEntry? MatchLocalPlugin(MarketPlugin mp)
         {
             var entries = PluginManager.Instance.Entries;
             if (entries.Count == 0) return null;
 
-            // ① pluginId 原样比较
+            // ① 插件自报 Id 完整相等：最权威
             foreach (var e in entries)
                 if (!string.IsNullOrEmpty(e.Id) && string.Equals(e.Id, mp.Id, StringComparison.OrdinalIgnoreCase))
                     return e;
 
-            string normId = NormalizeKey(mp.Id);
-            string normFile = NormalizeKey(Path.GetFileNameWithoutExtension(mp.FileName));
-            string normName = NormalizeKey(mp.Name);
+            // ② 身份键精确相交。键来自 Id（含反向域名尾段）、目录名、DLL / 包名、显示名。
+            var marketKeys = new HashSet<string>(StringComparer.Ordinal);
+            AddIdentityKeys(marketKeys, mp.Id);
+            AddIdentityKeys(marketKeys, Path.GetFileNameWithoutExtension(mp.FileName));
+            AddIdentityKeys(marketKeys, mp.Name);
 
             foreach (var e in entries)
             {
-                foreach (string cand in PluginIdentityStrings(e))
-                {
-                    string n = NormalizeKey(cand);
-                    if (n.Length == 0) continue;
-                    if (n == normId || (normFile.Length > 0 && n == normFile)) return e;
-                }
-            }
+                var localKeys = new HashSet<string>(StringComparer.Ordinal);
+                AddLocalIdentityKeys(localKeys, e);
 
-            // ③ 显示名相同（作者两边写的是同一个名字）
-            if (normName.Length > 0)
-            {
-                foreach (var e in entries)
-                {
-                    if (NormalizeKey(e.FriendlyName) == normName) return e;
-                    if (NormalizeKey(e.CachedName) == normName) return e;
-                }
-            }
+                if (localKeys.Overlaps(marketKeys)) return e;
 
-            // ④ 目录型布局的目录名 == 市场 id
-            foreach (var e in entries)
-            {
-                if (string.IsNullOrEmpty(e.RootDir)) continue;
-                string dir = NormalizeKey(Path.GetFileName(e.RootDir));
-                if (dir.Length > 0 && (dir == normId || (normFile.Length > 0 && dir == normFile))) return e;
-            }
-
-            // ⑤ 归一化互相包含（带长度下限，防误判）
-            const int MinLen = 4;
-            if (normId.Length >= MinLen || normFile.Length >= MinLen)
-            {
-                foreach (var e in entries)
+                // ③ 版本尾巴别名：weather ↔ Weather_20261115093058、MessagePush ↔ MessagePush-v1.6.31-upload。
+                //    尾巴必须以 v+数字或 4 位以上纯数字开头；weather + liquidglass 不在此列。
+                foreach (string lk in localKeys)
                 {
-                    foreach (string cand in PluginIdentityStrings(e))
+                    foreach (string mk in marketKeys)
                     {
-                        string n = NormalizeKey(cand);
-                        if (n.Length < MinLen) continue;
-                        if (ContainsEither(n, normId) || ContainsEither(n, normFile)) return e;
+                        if (IsVersionedAlias(lk, mk) || IsVersionedAlias(mk, lk)) return e;
                     }
                 }
             }
@@ -644,24 +631,59 @@ namespace NotchPeninsula
             return null;
         }
 
-        private static bool ContainsEither(string a, string b)
+        private static void AddLocalIdentityKeys(HashSet<string> keys, PluginEntry e)
         {
-            const int MinLen = 4;
-            if (a.Length < MinLen || b.Length < MinLen) return false;
-            return a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal);
-        }
+            AddIdentityKeys(keys, e.Id);
 
-        private static IEnumerable<string> PluginIdentityStrings(PluginEntry e)
-        {
-            if (!string.IsNullOrEmpty(e.Id)) yield return e.Id;
             if (!string.IsNullOrEmpty(e.Key))
             {
                 int slash = e.Key.IndexOf('/');
-                if (slash > 0) yield return e.Key[..slash];
+                if (slash > 0) AddIdentityKeys(keys, e.Key[..slash]);   // 目录型：目录名 = 市场安装目录 id
+                int lastSlash = e.Key.LastIndexOf('/');
+                if (lastSlash >= 0 && lastSlash + 1 < e.Key.Length)
+                    AddIdentityKeys(keys, Path.GetFileNameWithoutExtension(e.Key[(lastSlash + 1)..]));
             }
-            if (!string.IsNullOrEmpty(e.DllPath)) yield return Path.GetFileNameWithoutExtension(e.DllPath);
-            if (!string.IsNullOrEmpty(e.CachedName)) yield return e.CachedName;
-            if (!string.IsNullOrEmpty(e.FriendlyName)) yield return e.FriendlyName;
+
+            AddIdentityKeys(keys, Path.GetFileNameWithoutExtension(e.DllPath));
+            if (e.IsFolderLayout && !string.IsNullOrEmpty(e.RootDir))
+                AddIdentityKeys(keys, Path.GetFileName(e.RootDir));
+            AddIdentityKeys(keys, e.CachedName);
+            AddIdentityKeys(keys, e.FriendlyName);
+        }
+
+        private static void AddIdentityKeys(HashSet<string> keys, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+
+            string raw = NormalizeKey(value);
+            if (raw.Length > 0) keys.Add(raw);
+
+            // 反向域名插件 Id：com.zzjjack.weather → weather
+            // 只认字母开头的尾段：NpsMediaCdp.v1.4.1 这类版本尾巴（尾段是数字）不该进身份键。
+            int dot = value.LastIndexOf('.');
+            if (dot >= 0 && dot + 1 < value.Length && !char.IsDigit(value[dot + 1]))
+            {
+                string tail = NormalizeKey(value[(dot + 1)..]);
+                if (tail.Length >= 4) keys.Add(tail);
+            }
+        }
+
+        /// <summary>
+        /// true = <paramref name="longer"/> 就是 <paramref name="shorter"/> 加一条版本 / 日期尾巴。
+        /// 只接受「v + 数字」或「4 位以上纯数字」，防止把同前缀的另一个插件当成版本。
+        /// </summary>
+        private static bool IsVersionedAlias(string longer, string shorter)
+        {
+            if (shorter.Length < 4 || longer.Length <= shorter.Length) return false;
+            if (!longer.StartsWith(shorter, StringComparison.Ordinal)) return false;
+
+            int start = shorter.Length;
+            if (longer[start] == 'v')
+                return longer.Length > start + 1 && char.IsDigit(longer[start + 1]);
+
+            int digits = 0;
+            for (int i = start; i < longer.Length && char.IsDigit(longer[i]); i++) digits++;
+            return digits >= 4 && digits == longer.Length - start;
         }
 
         private static string NormalizeKey(string? s)
@@ -1575,6 +1597,9 @@ namespace NotchPeninsula
             }
 
             _marketBusyId = mp.Id;
+            // 下载开始一定要留痕：旧版只在失败时写日志，出现「点了没反应 / 装错插件」时
+            // 日志里连一次下载都看不到，只能靠猜。
+            Logger.Info($"[Market] 开始安装 {mp.Name}（{mp.Id} v{mp.Version}，{mp.FileName}）");
             // 停了表但不清文案，那条旧提示就会永远挂在状态行上。
             PostAsyncRerender();
 
@@ -1597,6 +1622,7 @@ namespace NotchPeninsula
                     }
 
                     ok = mp.IsZip ? InstallZipPlugin(mp, tempFile) : InstallDllPlugin(mp, tempFile);
+                    if (ok) Logger.Info($"[Market] 安装完成 {mp.Name}（{mp.Id}）");
                 }
                 catch (Exception ex)
                 {

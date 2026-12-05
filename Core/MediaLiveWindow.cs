@@ -33,14 +33,20 @@ internal sealed class MediaLiveWindow : ILiveWindow
     public LiveWindowVisual GetVisual()
     {
         var media = _media;
+        // 取色图：SMTC / 在线封面优先；两者都没有时用应用图标（logo）取色。
+        // 封面为空时不能铺沉浸底（图标常有黑底 / 透明边），所以沉浸模式只保留在这圈进度色上。
+        var cover = media.ImmersiveArtwork;
+        var accent = media.AccentArtwork;
         return new LiveWindowVisual
         {
             // 没有时间轴（直播 / 部分网页）就不假装知道进度：环走不确定态。
             Progress = media.HasTimeline ? Math.Clamp(media.TimelineProgress, 0f, 1f) : -1f,
-            // 进度环跟随沉浸封面的主色（和主岛频谱、面板进度条同一口径）；
-            // 没有封面时留空，由宿主回落到默认绿。
-            ProgressColor = media.ImmersiveArtwork is { } progressCover
-                ? Renderer.ImmersiveAccentColor(progressCover, media.CoverGeneration, 255)
+            // 进度环跟随封面主色；没有封面时改用应用图标（logo）的主色取色。
+            // 只有在连应用图标都取不到时才留空，由宿主回落默认绿。
+            ProgressColor = accent is { } accentArtwork
+                ? (cover != null
+                    ? Renderer.ImmersiveAccentColor(accentArtwork, media.CoverGeneration, 255)
+                    : Renderer.LogoAccentColor(accentArtwork, 255))
                 : null,
             // Title/Status 是退出动画期间的兜底文字（插件对象断开后宿主只画缓存文字）。
             Status = media.Artist,
