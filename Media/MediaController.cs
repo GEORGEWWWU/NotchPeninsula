@@ -258,6 +258,13 @@ namespace NotchPeninsula
         internal SKBitmap? ImmersiveArtwork
             => _albumArtwork ?? (_externalCoverTitle.Length > 0 ? Thumbnail : null);
 
+        /// <summary>
+        /// 实况窗进度环的取色图：有封面（SMTC / 在线）用封面，没有封面时回落到应用图标。
+        /// 图标只拿来取色，**不做沉浸背景** —— 图标常有黑底 / 透明留白，铺满整块岛就是一团黑。
+        /// 所以「无封面」时沉浸模式只剩这一圈颜色，岛体本身保持普通背景。
+        /// </summary>
+        internal SKBitmap? AccentArtwork => ImmersiveArtwork ?? Thumbnail;
+
         private readonly object _thumbSwap = new();
 
         // ---- 封面位图的内存上限 ----

@@ -229,6 +229,65 @@ public static partial class Renderer
         return _accentBase.WithAlpha(alpha);
     }
 
+    private static SKBitmap? _logoAccentSource;
+    private static SKColor _logoAccentBase = MediaSpectrumPink;
+
+    /// <summary>
+    /// 应用图标（logo）的主色：实况窗进度环在「SMTC / 在线封面都没有」时用它。
+    /// 不能直接沿用封面的中心取色 —— 图标中间经常是透明留白或白色音符，中心取样会落到
+    /// 灰白 / 透明上，环就变成一圈灰。这里按「占比 × 彩度」挑一档，得到的基本是品牌色。
+    /// </summary>
+    internal static SKColor LogoAccentColor(SKBitmap? artwork, byte alpha)
+    {
+        if (artwork == null) return NeutralAccent.WithAlpha(alpha);
+        if (!ReferenceEquals(artwork, _logoAccentSource))
+        {
+            _logoAccentSource = artwork;
+            _logoAccentBase = ComputeLogoAccentBase(artwork);
+            Logger.Debug($"[进度环取色] 应用图标 {artwork.Width}x{artwork.Height}"
+                + $" → RGB({_logoAccentBase.Red},{_logoAccentBase.Green},{_logoAccentBase.Blue})");
+        }
+        return _logoAccentBase.WithAlpha(alpha);
+    }
+
+    private static SKColor ComputeLogoAccentBase(SKBitmap artwork)
+    {
+        try
+        {
+            using var sample = artwork.Resize(new SKImageInfo(24, 24), SKFilterQuality.Low);
+            if (sample == null) return NeutralAccent;
+
+            var bins = new Dictionary<int, (int Count, int Red, int Green, int Blue)>();
+            foreach (var pixel in sample.Pixels)
+            {
+                if (pixel.Alpha < 128) continue;   // 透明留白不参与
+                int key = (pixel.Red >> 5) << 6 | (pixel.Green >> 5) << 3 | (pixel.Blue >> 5);
+                var bin = bins.GetValueOrDefault(key);
+                bins[key] = (bin.Count + 1, bin.Red + pixel.Red, bin.Green + pixel.Green, bin.Blue + pixel.Blue);
+            }
+            if (bins.Count == 0) return NeutralAccent;
+
+            SKColor best = NeutralAccent;
+            int bestScore = -1;
+            foreach (var bin in bins.Values)
+            {
+                var color = new SKColor((byte)(bin.Red / bin.Count), (byte)(bin.Green / bin.Count), (byte)(bin.Blue / bin.Count));
+                int chroma = Math.Max(color.Red, Math.Max(color.Green, color.Blue))
+                             - Math.Min(color.Red, Math.Min(color.Green, color.Blue));
+                // 与律动调色板同一口径：占比为主、彩度加成，大面积白底不会盖掉品牌色。
+                int score = bin.Count * (96 + chroma);
+                if (score <= bestScore) continue;
+                bestScore = score;
+                best = color;
+            }
+            return best;
+        }
+        catch
+        {
+            return NeutralAccent;
+        }
+    }
+
     // 没有封面 / 真的是灰度图时用的银灰，而不是粉色：粉色只该在「调色板里确实有粉」时出现。
     private static readonly SKColor NeutralAccent = new(208, 208, 214);
 
