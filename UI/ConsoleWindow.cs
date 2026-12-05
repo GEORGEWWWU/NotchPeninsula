@@ -27,8 +27,18 @@ namespace NotchPeninsula
             }
         }
 
-        private static readonly Win32.WndProc _staticWndProc = StaticWndProc;
+        /// <summary>
+        /// 后台线程请求重绘的唯一入口：只 PostMessage，不直接碰渲染 / GDI（同 WM_ASYNC_RERENDER 的铁律）。
+        /// 窗口没开、已销毁、或消息队列没建好时静默跳过。
+        /// </summary>
+        internal static void RequestRepaint()
+        {
+            var win = _instance;
+            if (win == null || win._hwnd == IntPtr.Zero) return;
+            Win32.PostMessage(win._hwnd, WM_ASYNC_RERENDER, IntPtr.Zero, IntPtr.Zero);
+        }
 
+        private static readonly Win32.WndProc _staticWndProc = StaticWndProc;
         private static bool _classRegistered = false;
 
         private const int DefaultWidth = 1008;
@@ -593,6 +603,18 @@ namespace NotchPeninsula
         private float MediaHotkeyCardHeight =>
             MediaHotkeyHeadHeight + (MediaHotkeys.Count - 1) * HOTKEY_ROW_H + 4f + HOTKEY_BOX_H + CARD_BOTTOM_PAD;
 
+        // ---- 死会话自动识别系统卡（媒体页左栏第三张，歌词卡下面） ----
+        // 媒体页不做整页滚动，卡片高度必须固定；窗口最小时（896×560）这一张也能完整落在内容区内。
+        private const float DSOUS_CARD_H = 112f;
+        private const float DSOUS_BTN_W = 96f;
+        private const float DSOUS_BTN_H = 26f;
+
+        private float DSOUS_CARD_Y => LYRIC_CARD_Y + LyricCardHeight + CARD_GAP;
+
+        private SKRect DSOUS_BTN_RECT => new(
+            LeftColumnRight - 16f - DSOUS_BTN_W, DSOUS_CARD_Y + 14f,
+            LeftColumnRight - 16f, DSOUS_CARD_Y + 14f + DSOUS_BTN_H);
+
         // 卡片头部留白：标题 + 副标题 + 总开关整体下移 4px，顶部留一点呼吸
         private const float HOTKEY_HEAD_H = 48f;
 
@@ -793,6 +815,10 @@ namespace NotchPeninsula
         private bool _lyricPlusHovered = false;
 
         private bool _lyricResetHovered = false;
+
+        // ---- 媒体设置页「死会话自动识别系统」卡片 ----
+
+        private bool _dsousRefreshHovered = false;
 
         // ---- 媒体设置页「全局快捷键」卡片 ----
 
@@ -1345,6 +1371,9 @@ namespace NotchPeninsula
         private ConsoleWindow()
         {
             _instance = this;
+            // 规则更新的状态可能从后台线程变化：订阅后统一走 RequestRepaint（只 PostMessage）。
+            DeadSessionRules.StatusChanged -= RequestRepaint;
+            DeadSessionRules.StatusChanged += RequestRepaint;
             _isAutoStartEnabled = NotchWindow.IsAutoStartEnabled();
             // 生命周期跟窗口走：WM_DESTROY 里退订。
             Renderer.StandbyActiveChanged += OnStandbyActiveChanged;

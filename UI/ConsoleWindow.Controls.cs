@@ -185,6 +185,7 @@ namespace NotchPeninsula
                     : _mediaToggleHovered || _mediaLiveToggleHovered || _dropdownHovered || _matchModeDropdownHovered
                         || _appDropdownHovered || _lyricToggleHovered || _transToggleHovered || _scanToggleHovered
                         || _lyricMinusHovered || _lyricPlusHovered || _lyricResetHovered || _hotkeyToggleHovered
+                        || _dsousRefreshHovered
                         || _hoveredHotkeyRow >= 0,
                 3 => _passthroughDropdownOpen ? _hoveredPassthroughOption >= 0
                     : _passthroughDropdownHovered || _autoHideToggleHovered || _focusHideToggleHovered || _pauseHideToggleHovered

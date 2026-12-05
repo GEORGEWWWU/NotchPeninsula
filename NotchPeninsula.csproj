@@ -13,7 +13,7 @@
     <PublishSingleFile>true</PublishSingleFile>
 		<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
 
-	<Version>2.3.3</Version>
+	<Version>2.3.4</Version>
 	<!-- 工作站 GC + 并行回收：桌面小进程不该用服务器 GC（每核一套堆，纯浪费） -->
 	<ServerGarbageCollection>false</ServerGarbageCollection>
 	<ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
@@ -58,6 +58,10 @@
 		<Content Include="data\sound\QQClassic.wav" CopyToOutputDirectory="PreserveNewest" />
 		<Content Include="data\sound\QQLegacy.wav" CopyToOutputDirectory="PreserveNewest" />
 		<Content Include="data\sound\Telegram.wav" CopyToOutputDirectory="PreserveNewest" />
+		<!-- 死会话判定规则的**内置兜底**：断网 / 服务器挂了 / 首次启动没网时用它判。
+		     服务器上的规则会覆盖它，但客户端永远保留这一份，保证「不更新 NPS 也能改规则」不会
+		     因为一次拉取失败把功能弄没。 -->
+		<Content Include="data\dead-session\v1.json" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -76,6 +80,9 @@
 		</EmbeddedResource>
 		<EmbeddedResource Include="data\sound\*.*">
 			<LogicalName>data/sound/%(Filename)%(Extension)</LogicalName>
+		</EmbeddedResource>
+		<EmbeddedResource Include="data\dead-session\*.*">
+			<LogicalName>data/dead-session/%(Filename)%(Extension)</LogicalName>
 		</EmbeddedResource>
 		<EmbeddedResource Include="NPS_NotchPeninsula-logo.ico">
 			<LogicalName>NPS_NotchPeninsula-logo.ico</LogicalName>

@@ -63,6 +63,12 @@ public interface IMediaSessionSource
     /// <summary>是否正在播放（<see cref="IsActive"/> 为 false 时无意义）。</summary>
     bool IsPlaying { get; }
 
+    /// <summary>插件是否上报了播放器视图可见性（CDP 读 document.visibilityState）。默认没有。</summary>
+    bool ViewKnown => false;
+
+    /// <summary>播放器视图是否可见。<see cref="ViewKnown"/> 为 false 时无意义。</summary>
+    bool ViewVisible => true;
+
     /// <summary>
     /// 歌名。可能为空串。<b>宿主不消费它</b>（元数据一律以 SMTC 为准，双源会让同一会话的歌名来回跳），
     /// 实现方自己用它（界面展示、换歌判定）即可。

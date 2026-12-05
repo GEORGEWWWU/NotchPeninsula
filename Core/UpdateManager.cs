@@ -60,6 +60,9 @@ namespace NotchPeninsula
         // 手动检测失败时的兜底入口：直接去 GitHub 发布页自己挑包。
         internal const string GitHubReleasesUrl = "https://github.com/GEORGEWWWU/NotchPeninsula/releases";
 
+        /// <summary>最近一次检测到的安装包下载地址（一键更新直接复用，避免二次请求 GitHub API）。</summary>
+        internal static string LatestAssetUrl = "";
+
         /// <summary>
         /// 用户点「检测更新」触发。返回 false 表示上一次手动检测还没结束。
         /// 点下去立刻弹一个「正在检测」的窗，结论直接写回这个窗；不再在按钮下面挂小字。
@@ -158,13 +161,14 @@ namespace NotchPeninsula
         /// 从 /releases 列表（也兼容单个 release 对象）里挑出最高的安装包版本。
         /// arm64-beta 这类测试包跳过，避免把测试版当正式版推给用户。
         /// </summary>
-        private static (Version? Version, string Text) ParseLatestRelease(string json)
+        private static (Version? Version, string Text, string AssetUrl) ParseLatestRelease(string json)
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
             Version? best = null;
             string bestText = "";
+            string bestUrl = "";
 
             var releases = root.ValueKind == JsonValueKind.Array
                 ? root.EnumerateArray().ToArray()
@@ -188,6 +192,8 @@ namespace NotchPeninsula
                         {
                             best = v;
                             bestText = v.ToString(3);
+                            bestUrl = asset.TryGetProperty("browser_download_url", out var du) && du.ValueKind == JsonValueKind.String
+                                ? du.GetString() ?? "" : "";
                         }
                     }
                 }
@@ -204,7 +210,7 @@ namespace NotchPeninsula
                 }
             }
 
-            return (best, bestText);
+            return (best, bestText, bestUrl);
         }
 
         private static void StartCheck(bool manual, Task<NotifyWindow?>? popupTask = null)
@@ -238,7 +244,8 @@ namespace NotchPeninsula
 
                     var response = await FetchReleasesJsonAsync();
 
-                    var (latestVersion, latestVersionStr) = ParseLatestRelease(response);
+                    var (latestVersion, latestVersionStr, latestAssetUrl) = ParseLatestRelease(response);
+                    LatestAssetUrl = latestAssetUrl;
                     var currentVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
 
                     if (latestVersion == null)
@@ -376,6 +383,11 @@ namespace NotchPeninsula
         // 自定义消息：结果写回窗口 / 请求关窗。必须在窗口线程上处理，不能跨线程碰控件状态。
         private const uint WM_APP_SET_RESULT = 0x8000 + 0x11;
         private const uint WM_APP_CLOSE = 0x8000 + 0x12;
+        private const uint WM_APP_PROGRESS = 0x8000 + 0x13;
+
+        // 一键更新：下载中隐藏按钮，改画进度条。
+        private volatile bool _downloading;
+        private volatile int _percent;
 
         // 窗口已销毁后不再往这个句柄投消息（句柄会被系统复用）。
         private volatile bool _closed;
@@ -682,17 +694,27 @@ namespace NotchPeninsula
 
                     if (_hoveredButton == 0)
                     {
-                        // 更新弹窗的 0 号按钮 = 前往下载；结论弹窗的按钮也是超链接（下载站 / GitHub）
-                        string? url = _notice ? _actionUrl : UpdateManager.DownloadPageUrl;
-                        if (!string.IsNullOrEmpty(url))
+                        // 更新弹窗：0 号按钮 = 一键更新（下载 → 提权 cmd → 替换 → 重启）；
+                        // 结论弹窗仍然只是超链接（下载站 / GitHub）。
+                        if (!_notice)
                         {
-                            try
+                            // 直接交给 cmd 下载/替换，宿主立即退出
+                            OneClickUpdater.Start(_version);
+                            break;
+                        }
+                        else
+                        {
+                            string? url = _actionUrl;
+                            if (!string.IsNullOrEmpty(url))
                             {
-                                using (Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })) { }
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Error($"打开链接失败：{url}", ex);
+                                try
+                                {
+                                    using (Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })) { }
+                                }
+                                catch (Exception ex)
+                                {
+                                    Logger.Error($"打开链接失败：{url}", ex);
+                                }
                             }
                         }
                         Win32.DestroyWindow(hwnd);
@@ -743,6 +765,15 @@ namespace NotchPeninsula
                     Win32.DestroyWindow(hwnd);
                     break;
 
+                case WM_APP_PROGRESS:
+                {
+                    int percent = (int)wParam;
+                    if (percent == _percent) break;
+                    _percent = percent;
+                    Render();
+                    break;
+                }
+
                 case Win32.WM_DESTROY:
                     _closed = true;
                     Win32.PostQuitMessage(0);
@@ -784,8 +815,28 @@ namespace NotchPeninsula
             canvas.DrawText("NotchPeninsula", WIDTH / 2f, 148, _title1Paint);
             canvas.DrawText($"发现新版本 v{_version}！是否前往下载？", WIDTH / 2f, 182, _title2Paint);
 
+            // 下载中：按钮换成进度条
+            if (_downloading)
+            {
+                canvas.DrawText($"正在下载最新版本… {_percent}%", WIDTH / 2f, ButtonY - 12, _title2Paint);
+                var barBg = new SKRect(60, ButtonY + 8, WIDTH - 60, ButtonY + 30);
+                _dynamicFill.Color = new SKColor(255, 255, 255, 18);
+                canvas.DrawRoundRect(barBg, 6, 6, _dynamicFill);
+
+                float fill = (WIDTH - 120) * Math.Clamp(_percent, 0, 100) / 100f;
+                if (fill > 0)
+                {
+                    var bar = new SKRect(60, ButtonY + 8, 60 + fill, ButtonY + 30);
+                    _dynamicFill.Color = new SKColor(34, 165, 92);
+                    canvas.DrawRoundRect(bar, 6, 6, _dynamicFill);
+                }
+
+                canvas.DrawText("下载完成后会自动替换并重启", WIDTH / 2f, _logicalHeight - 14f, _hintPaint);
+                return;
+            }
+
             // 4. 底部按钮组（前往下载 / 不再提醒 / 取消）
-            DrawButton(canvas, 0, "前往下载", primary: true);
+            DrawButton(canvas, 0, "一键更新", primary: true);
             DrawButton(canvas, 1, "不再提醒", primary: false);
             DrawButton(canvas, 2, "取消", primary: false);
 
@@ -857,8 +908,11 @@ namespace NotchPeninsula
             var rect = GetButtonRect(index);
             bool hovered = _hoveredButton == index;
 
+            bool green = !_notice && index == 0;
             if (primary)
-                _dynamicFill.Color = hovered ? new SKColor(0, 140, 240) : new SKColor(0, 120, 212);
+                _dynamicFill.Color = green
+                    ? (hovered ? new SKColor(46, 190, 110) : new SKColor(34, 165, 92))
+                    : (hovered ? new SKColor(0, 140, 240) : new SKColor(0, 120, 212));
             else
                 _dynamicFill.Color = hovered ? new SKColor(255, 255, 255, 42) : new SKColor(255, 255, 255, 10);
 

@@ -1225,7 +1225,58 @@ namespace NotchPeninsula
 
             DrawSettingsButton(canvas, new SKRect(cardRightX - 40, btnY, cardRightX, btnY + LYRIC_BTN_H), "重置", _lyricResetHovered);
 
+            DrawDeadSessionCard(canvas);
+
             DrawHotkeyCard(canvas);
+        }
+
+        // 死会话自动识别系统：规则由服务器下发，客户端只缓存 + 更新，不执行代码。
+        // 这张卡是「不更新 NPS 也能改判定」的入口：一个按钮，外加启动时静默更新。
+        private void DrawDeadSessionCard(SKCanvas canvas)
+        {
+            float cardY = DSOUS_CARD_Y;
+            var cardRect = new SKRect(CONTENT_L, cardY, LeftColumnRight, cardY + DSOUS_CARD_H);
+            DrawSettingsCard(canvas, cardRect);
+
+            canvas.DrawText("死会话自动识别系统", CONTENT_TEXT_X, cardY + 26, _uiTextPaint);
+
+            var status = DeadSessionRules.Status;
+            var buttonRect = DSOUS_BTN_RECT;
+
+            _subTextPaint.Color = SecondaryText;
+            canvas.DrawText(
+                TruncateText("规则在线更新 · 修判定不用发版", _subTextPaint,
+                    buttonRect.Left - CONTENT_TEXT_X - 10f),
+                CONTENT_TEXT_X, cardY + 46, _subTextPaint);
+
+            DrawSettingsButton(canvas, buttonRect,
+                status.Busy ? "更新中…" : "更新数据源",
+                _dsousRefreshHovered, enabled: !status.Busy, kind: SettingsButtonKind.Update);
+
+            string version = status.HasRules ? $"规则 v{status.Version}" : "没有可用规则";
+            string origin = status.Origin switch
+            {
+                DeadSessionRuleOrigin.Network => "在线更新",
+                DeadSessionRuleOrigin.Cache => "本地缓存",
+                _ => "内置兜底"
+            };
+            string when = status.UpdatedLocal is { } updated ? $" · {updated:yyyy-MM-dd HH:mm}" : "";
+            _subTextPaint.Color = SecondaryText;
+            canvas.DrawText(
+                TruncateText($"{version} · {origin}{when}", _subTextPaint,
+                    LeftColumnRight - CONTENT_TEXT_X - 16f),
+                CONTENT_TEXT_X, cardY + 76, _subTextPaint);
+
+            string footnote = status.LastError.Length > 0
+                ? $"更新失败：{status.LastError}（继续用{origin}）"
+                : status.CheckedLocal is { } checkedAt
+                    ? $"最近检查 {checkedAt:HH:mm} · 每次启动自动更新"
+                    : "每次启动自动更新 · 失败静默";
+            _subTextPaint.Color = status.LastError.Length > 0 ? DangerText : Neutral(150);
+            canvas.DrawText(
+                TruncateText(footnote, _subTextPaint, LeftColumnRight - CONTENT_TEXT_X - 16f),
+                CONTENT_TEXT_X, cardY + 96, _subTextPaint);
+            _subTextPaint.Color = SecondaryText;
         }
 
         private void DrawHotkeyCard(SKCanvas canvas)
