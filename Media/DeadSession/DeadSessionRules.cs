@@ -472,7 +472,17 @@ namespace NotchPeninsula
         {
             string tmp = path + ".tmp";
             File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            File.Move(tmp, path, overwrite: true);
+            try
+            {
+                // .NET Core 3.0+ 的 File.Move(overwrite:true) 在 Windows / Unix 上都可用；
+                // 仍然兜一层：目标被占用或文件系统不支持覆盖时，退回删除后移动。
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch (Exception)
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+                File.Move(tmp, path);
+            }
         }
 
         private static string CacheDirectory

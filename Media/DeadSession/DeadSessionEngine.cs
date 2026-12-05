@@ -56,23 +56,47 @@ namespace NotchPeninsula
             if (!root.TryGetProperty("apps", out JsonElement apps) || apps.ValueKind != JsonValueKind.Array)
                 return false;
 
-            bool matched = false;
+            // 身份匹配：同一 App 段内取「最长命中」（最具体），并支持 appIdEquals 精确匹配。
+            // 纯子串匹配本身是 appIdContains 的语义，但多个 App 段互相包含时，
+            // 只取第一个命中会误选到更宽的那段——所以这里按命中长度取最优。
             JsonElement app = default;
+            int bestMatch = -1;
 
             foreach (JsonElement candidate in apps.EnumerateArray())
             {
                 if (!candidate.TryGetProperty("match", out JsonElement match)) continue;
+
+                if (match.TryGetProperty("appIdEquals", out JsonElement equals))
+                {
+                    foreach (JsonElement exact in equals.EnumerateArray())
+                    {
+                        string? text = exact.GetString();
+                        if (string.IsNullOrEmpty(text)) continue;
+                        if (string.Equals(facts.AppId, text, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bestMatch = int.MaxValue;
+                            app = candidate;
+                            break;
+                        }
+                    }
+                    if (bestMatch == int.MaxValue) break;
+                }
+
                 if (!match.TryGetProperty("appIdContains", out JsonElement keys)) continue;
                 foreach (JsonElement key in keys.EnumerateArray())
                 {
                     string? text = key.GetString();
                     if (string.IsNullOrEmpty(text)) continue;
-                    if (facts.AppId.Contains(text, StringComparison.OrdinalIgnoreCase)) { matched = true; break; }
+                    if (!facts.AppId.Contains(text, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (text.Length > bestMatch)
+                    {
+                        bestMatch = text.Length;
+                        app = candidate;
+                    }
                 }
-                if (matched) { app = candidate; break; }
             }
 
-            if (!matched) return false;
+            if (bestMatch < 0) return false;
 
             int defaultTicks = 2;
             string fallback = "legacy";
