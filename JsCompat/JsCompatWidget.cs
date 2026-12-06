@@ -388,7 +388,10 @@ public sealed class JsCompatDetailPage : IDetailPage
 
         float y = TitleBaseline;
 
-        if (status == null)
+        // 下面整段都假定 status 非空：is null + 提前 return 是编译器唯一能可靠追踪的写法
+        // （早先写的是 == null，再加上 411/414 两处多余的 status != null 判断，
+        //   可空流分析在合并分支时把状态算回了「可能为空」，于是 427 行报 CS8602）。
+        if (status is null)
         {
             paint.TextSize = 13.5f;
             paint.Typeface = FontConfig.SemiBold;
@@ -408,15 +411,15 @@ public sealed class JsCompatDetailPage : IDetailPage
         paint.TextSize = 15f;
         paint.Typeface = FontConfig.SemiBold;
         paint.Color = frame.Theme.TextColor.WithAlpha(alpha);
-        string title = status != null && status.Label.Length > 0 ? status.Label : _entry.Name;
+        string title = status.Label.Length > 0 ? status.Label : _entry.Name;
         canvas.DrawText(JsCompatWidget.Ellipsize(title, paint, W - Pad * 2 - 60), Pad, y, paint);
 
-        string stateLabel = status != null ? StateLabel(status.State) : "";
+        string stateLabel = StateLabel(status.State);
         if (stateLabel.Length > 0)
         {
             paint.TextSize = 10.5f;
             paint.Typeface = FontConfig.Normal;
-            paint.Color = StateColor(status!.State, frame.Theme.SubTextColor).WithAlpha(alpha);
+            paint.Color = StateColor(status.State, frame.Theme.SubTextColor).WithAlpha(alpha);
             float w = paint.MeasureText(stateLabel);
             canvas.DrawText(stateLabel, W - Pad - w, y, paint);
         }

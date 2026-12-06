@@ -383,11 +383,6 @@ namespace NotchPeninsula
         // 自定义消息：结果写回窗口 / 请求关窗。必须在窗口线程上处理，不能跨线程碰控件状态。
         private const uint WM_APP_SET_RESULT = 0x8000 + 0x11;
         private const uint WM_APP_CLOSE = 0x8000 + 0x12;
-        private const uint WM_APP_PROGRESS = 0x8000 + 0x13;
-
-        // 一键更新：下载中隐藏按钮，改画进度条。
-        private volatile bool _downloading;
-        private volatile int _percent;
 
         // 窗口已销毁后不再往这个句柄投消息（句柄会被系统复用）。
         private volatile bool _closed;
@@ -765,15 +760,6 @@ namespace NotchPeninsula
                     Win32.DestroyWindow(hwnd);
                     break;
 
-                case WM_APP_PROGRESS:
-                {
-                    int percent = (int)wParam;
-                    if (percent == _percent) break;
-                    _percent = percent;
-                    Render();
-                    break;
-                }
-
                 case Win32.WM_DESTROY:
                     _closed = true;
                     Win32.PostQuitMessage(0);
@@ -814,26 +800,6 @@ namespace NotchPeninsula
             // 3. 核心标题：不再铺更新日志，只留一句版本提示
             canvas.DrawText("NotchPeninsula", WIDTH / 2f, 148, _title1Paint);
             canvas.DrawText($"发现新版本 v{_version}！是否前往下载？", WIDTH / 2f, 182, _title2Paint);
-
-            // 下载中：按钮换成进度条
-            if (_downloading)
-            {
-                canvas.DrawText($"正在下载最新版本… {_percent}%", WIDTH / 2f, ButtonY - 12, _title2Paint);
-                var barBg = new SKRect(60, ButtonY + 8, WIDTH - 60, ButtonY + 30);
-                _dynamicFill.Color = new SKColor(255, 255, 255, 18);
-                canvas.DrawRoundRect(barBg, 6, 6, _dynamicFill);
-
-                float fill = (WIDTH - 120) * Math.Clamp(_percent, 0, 100) / 100f;
-                if (fill > 0)
-                {
-                    var bar = new SKRect(60, ButtonY + 8, 60 + fill, ButtonY + 30);
-                    _dynamicFill.Color = new SKColor(34, 165, 92);
-                    canvas.DrawRoundRect(bar, 6, 6, _dynamicFill);
-                }
-
-                canvas.DrawText("下载完成后会自动替换并重启", WIDTH / 2f, _logicalHeight - 14f, _hintPaint);
-                return;
-            }
 
             // 4. 底部按钮组（前往下载 / 不再提醒 / 取消）
             DrawButton(canvas, 0, "一键更新", primary: true);

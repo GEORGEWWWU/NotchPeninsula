@@ -503,7 +503,7 @@ public sealed class IslandPackage
 
             string cacheDir = Path.Combine(IslandPackage.RootDir, "_state", "assets",
                 SanitizeId(Id), Stamp.Ticks.ToString(CultureInfo.InvariantCulture));
-            string target = ResolveWithin(cacheDir, rel);
+            string? target = ResolveWithin(cacheDir, rel);
             if (target == null) return null;
             if (File.Exists(target)) return target;
 
