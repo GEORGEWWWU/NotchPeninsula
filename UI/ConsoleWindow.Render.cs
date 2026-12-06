@@ -618,19 +618,6 @@ namespace NotchPeninsula
                     canvas.ClipRect(new SKRect(0f, top - 1f, MathF.Max(0f, SidebarWidth - 2f), top + TAB_ROW_H + 1f));
                     canvas.DrawText(SidebarLabels[tab], 54, top + 24, _uiTextPaint);
 
-                    // JS 插件兼容：侧栏宽度放不下「实验性」三个字，用一个黄点代替，
-                    // 悬停 tooltip 里给出完整说明（线索来自页面标题旁的同一个标签）。
-                    if (tab == 10)
-                    {
-                        float dotX = 54f + _uiTextPaint.MeasureText(SidebarLabels[tab]) + 6f;
-                        if (dotX + 6f < SidebarWidth - 4f)
-                        {
-                            _dynamicFillPaint.Color = new SKColor(0xE8, 0xB3, 0x4D,
-                                (byte)Math.Clamp(255f * labelAlpha, 0f, 255f));
-                            canvas.DrawCircle(dotX + 3f, top + TAB_ROW_H / 2f, 3f, _dynamicFillPaint);
-                        }
-                    }
-
                     canvas.Restore();
                     _uiTextPaint.Color = baseColor;
                 }

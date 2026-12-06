@@ -117,10 +117,8 @@ namespace NotchPeninsula
 
         private void RenderTabJsCompat(SKCanvas canvas)
         {
-            // 这页卡片少，空白处会露出窗口半透明底（亚克力 blur），先铺一层不透明底色。
-            _dynamicFillPaint.Color = new SKColor(0x20, 0x20, 0x20);
-            canvas.DrawRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 2f, ContentBottom + 2f),
-                _dynamicFillPaint);
+            // 这页不再铺不透明底：整块内容区直接吃窗口的全局半透明亚克力底（_bgPaint），
+            // 与其它页签保持同一套材质。卡片本身是半透明叠层，层次交给背后的模糊底。
 
             if (JsConfigOpen) { RenderJsConfigPage(canvas); DrawJsDropOverlay(canvas); DrawJsErrorModal(canvas); return; }
 

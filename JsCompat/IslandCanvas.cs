@@ -949,7 +949,7 @@ public sealed class CanvasNode
     public SKImageFilter? ShadowFilter()
     {
         if (Shadow.Length == 0) return null;
-        lock (_roundRectGate)
+        lock (_shadowFilterGate)
         {
             if (_shadowBuilt) return _shadowFilter;
             _shadowBuilt = true;
@@ -993,6 +993,11 @@ public sealed class CanvasNode
     }
 
     private readonly object _roundRectGate = new();
+
+    /// <summary>阴影滤镜自己的锁：与 <see cref="_roundRectGate"/> 分开，
+    /// 两个一次性缓存互不争抢（节点多了以后同一把锁会把阴影初始化和圆角路径初始化串成一条队列）。</summary>
+    private readonly object _shadowFilterGate = new();
+
     public CanvasPaint? Fill;
     public string Stroke = "";
     public float StrokeWidth = 1f;
