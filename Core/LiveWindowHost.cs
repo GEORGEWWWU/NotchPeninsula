@@ -1230,9 +1230,19 @@ public static class LiveWindowHost
         // 岛可见性跳变沿（双向）：气泡组**平滑**移动到新锚点（贴岛缘 ⇄ 居中），不瞬移（用户定稿）。
         // 指数跟随 τ=0.1s（≈0.3s 归位，全站位移统一这个节奏），长距离也是温和滑过去。
 
-        var deferredList = new List<ILiveWindow>(2);
-        var resumeList = new List<ILiveWindow>(2);
-        var layoutOrder = new List<Entry>(_entries.Count);
+        // Tick 只在渲染线程被调（唯一调用点 Renderer.Draw，且那里持着 _renderLock），
+        // 所以这三个缓冲可以跨帧复用 —— 以前每帧 new 3 个 List（layoutOrder 还带一次
+        // 内部数组分配），144fps 下就是每秒 400+ 次无谓分配，全是 Gen0 垃圾。
+        // 用完即 Clear：容量留着，不重新申请。
+        private static readonly List<ILiveWindow> _deferredBuf = new(2);
+        private static readonly List<ILiveWindow> _resumeBuf = new(2);
+        private static readonly List<Entry> _layoutOrderBuf = new(4);
+
+        var deferredList = _deferredBuf;
+        var resumeList = _resumeBuf;
+        var layoutOrder = _layoutOrderBuf;
+        deferredList.Clear();
+        resumeList.Clear();
         lock (_lock)
         {
             _lastIslandLeft = islandLeft;

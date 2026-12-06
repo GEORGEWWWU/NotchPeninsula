@@ -263,6 +263,21 @@ namespace NotchPeninsula
         private float _dpiScale = 1f;
         private int _scaledWidth;
         private int _scaledHeight;
+        // 系统 DPI 与窗口目标尺寸的缓存。两者每帧都要用，但：
+        //   · GetDpiForSystem() 是一次 user32 P/Invoke（每次几十~上百纳秒，144fps 下每秒 144 次）；
+        //   · Renderer.WINDOW_WIDTH / MAX_WINDOW_HEIGHT 各含 LiveWindowHost 的两把锁
+        //     （RequiredWindowWidth / RequiredWindowHeight），每帧两次就是四次加解锁。
+        // 这两个值的变化都是「用户改设置 / 插拔显示器」级别的事件，不需要逐帧重取。
+        // DPI 每 500ms 复核一次（系统 DPI 变更必然伴随 WM_DPICHANGED，500ms 只会让
+        // 重建缓冲最多晚半秒，肉眼不可见）；窗口尺寸依赖的 IslandWidthCap / 详情页 / 实况窗
+        // 面板宽度都是低频变化，按 100ms 复核足够。
+        private const int DpiProbeIntervalMs = 500;
+        private const int WindowSizeProbeIntervalMs = 100;
+        private long _nextDpiProbeMs;
+        private long _nextWindowSizeProbeMs;
+        private float _cachedSystemDpi = 96f;
+        private float _cachedWindowWidth;
+        private float _cachedWindowHeight;
         // 持久化零拷贝渲染缓冲
         private IntPtr _memDc;
         private IntPtr _hBitmap;
@@ -493,9 +508,12 @@ namespace NotchPeninsula
                 Win32.WS_EX_TOOLWINDOW, OwnerClassName, "NotchPeninsulaOwner",
                 Win32.WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
 
-            _dpiScale = Win32.GetDpiForSystem() / 96f;
-            _scaledWidth = (int)(Renderer.WINDOW_WIDTH * _dpiScale);
-            _scaledHeight = (int)(Renderer.MAX_WINDOW_HEIGHT * _dpiScale);
+            _cachedSystemDpi = Win32.GetDpiForSystem();
+            _cachedWindowWidth = Renderer.WINDOW_WIDTH;
+            _cachedWindowHeight = Renderer.MAX_WINDOW_HEIGHT;
+            _dpiScale = (_cachedSystemDpi / 96f) * Renderer.GLOBAL_DPI;
+            _scaledWidth = (int)(_cachedWindowWidth * _dpiScale);
+            _scaledHeight = (int)(_cachedWindowHeight * _dpiScale);
 
             UpdateMonitorBounds();
             int x = _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2;
@@ -1305,6 +1323,11 @@ namespace NotchPeninsula
 
             try
             {
+                // 本帧统一的时间快照。DateTime.Now 每次都要做时区 / 夏令时换算，
+                // 稳态下一帧要调三处（toast 过期、启动宽限、启动淡入）—— 取一次就够，
+                // 同一帧内用同一个「现在」，三个判定之间也不会互相错开几毫秒。
+                DateTime frameNow = DateTime.Now;
+
                 // 它自己的诊断日志也一起哑了，从外部完全看不出原因。
                 TickPollingWatchdog();
 
@@ -1313,9 +1336,21 @@ namespace NotchPeninsula
                 if (Renderer.ConsumeDetailCloseRequest()) PluginManager.Instance.Host.CloseDetailPage();
 
                 // 实时追踪目标尺寸，动态安全重建底层显存画布
-                float currentTargetDpi = (Win32.GetDpiForSystem() / 96f) * Renderer.GLOBAL_DPI;
-                int targetScaledWidth = (int)(Renderer.WINDOW_WIDTH * currentTargetDpi);
-                int targetScaledHeight = (int)(Renderer.MAX_WINDOW_HEIGHT * currentTargetDpi);
+                long probeNow = Environment.TickCount64;
+                if (probeNow >= _nextDpiProbeMs)
+                {
+                    _nextDpiProbeMs = probeNow + DpiProbeIntervalMs;
+                    _cachedSystemDpi = Win32.GetDpiForSystem();
+                }
+                if (probeNow >= _nextWindowSizeProbeMs)
+                {
+                    _nextWindowSizeProbeMs = probeNow + WindowSizeProbeIntervalMs;
+                    _cachedWindowWidth = Renderer.WINDOW_WIDTH;
+                    _cachedWindowHeight = Renderer.MAX_WINDOW_HEIGHT;
+                }
+                float currentTargetDpi = (_cachedSystemDpi / 96f) * Renderer.GLOBAL_DPI;
+                int targetScaledWidth = (int)(_cachedWindowWidth * currentTargetDpi);
+                int targetScaledHeight = (int)(_cachedWindowHeight * currentTargetDpi);
 
                 if (Math.Abs(_dpiScale - currentTargetDpi) > 0.01f || _scaledWidth != targetScaledWidth || _scaledHeight != targetScaledHeight || _needsBufferResize)
                 {
@@ -1336,7 +1371,7 @@ namespace NotchPeninsula
                 }
 
                 // 判断当前 Toast 是否处于激活期
-                isToastActive = _currentToast != null && DateTime.Now < _toastEndTime;
+                isToastActive = _currentToast != null && frameNow < _toastEndTime;
 
                 // 实时穿透与 0% 透明度智能判定
                 if (Renderer.PassthroughModeEnabled)
@@ -1413,7 +1448,7 @@ namespace NotchPeninsula
                     _outsideLeftPressPending = false;
                 }
 
-                InStartupGrace = (DateTime.Now - _appStartTime).TotalSeconds < StartupGraceSeconds;
+                InStartupGrace = (frameNow - _appStartTime).TotalSeconds < StartupGraceSeconds;
 
                 TickFullscreenProbe();
                 SyncSilentPresentation();
@@ -1713,7 +1748,7 @@ namespace NotchPeninsula
             IslandResizeAnimating = _isAnimating;
 
             // ---- 3. 其它效果 (淡入/音频柱) ----
-            double uptime = (DateTime.Now - _appStartTime).TotalSeconds;
+            double uptime = (frameNow - _appStartTime).TotalSeconds;
             float startupProgress = 1f;
             if (uptime < 0.6)
             {
