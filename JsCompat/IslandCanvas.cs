@@ -239,6 +239,11 @@ public sealed class IslandCanvas
     /// <para>岛仔的可点区域有两种写法：直接挂在 rect 上（筛选胶囊），或者挂在带 translate 的
     /// group 上（票券）。这里倒序递归（后画的在上层），把点击点逐层换算到节点自己的坐标系，
     /// 同时累积祖先的 <c>clip</c> —— 滚出视窗的票券不该还能点中。</para>
+    ///
+    /// <para><b>⚠️ clip 的坐标系必须逐层跟着换算</b>（2026-12-06 修）：
+    /// 祖先 clip 是在「本层坐标系」里定义的，节点自己的 clip 是在「本节点局部坐标、滚动平移之前」
+    /// 定义的，滚动又会把子节点整体上移 off —— 少换算任何一步，被裁掉看不见的票券就会隔空吃掉点击。
+    /// 真机现象：列表滚过一点后，点顶部的「恢复最近」按钮，却触发了下面那张已经滚出视窗的票券。</para>
     /// </summary>
     public string? HitTest(float x, float y, IReadOnlyDictionary<string, float>? scrollOffsets = null)
         => HitTestNodes(Nodes, x, y, scrollOffsets, null);
@@ -253,12 +258,28 @@ public sealed class IslandCanvas
         {
             var n = nodes[i];
 
-            // 点换算到这个节点自己的坐标系（translate 只影响本节点及子树）
+            // 点换算到这个节点自己的坐标系（translate 只影响本节点及子树）；
+            // 祖先 clip 同样要跟着搬过来，否则拿父空间的矩形去比子空间的点必然错位。
             float lx = px, ly = py;
-            if (n.Translate is { Length: >= 2 } t) { lx -= t[0]; ly -= t[1]; }
+            SKRect? local = clip;
+            if (n.Translate is { Length: >= 2 } t)
+            {
+                lx -= t[0]; ly -= t[1];
+                if (local is { } lc)
+                    local = new SKRect(lc.Left - t[0], lc.Top - t[1], lc.Right - t[0], lc.Bottom - t[1]);
+            }
 
-            // 被祖先裁掉的部分不参与命中：否则滚出列表的票券会盖住下面的区域
-            if (clip is { } outer && (lx < outer.Left || lx > outer.Right || ly < outer.Top || ly > outer.Bottom))
+            // 本节点自己的 clip 也在局部坐标里（绘制顺序：translate → clip → 滚动平移）
+            if (n.Clip is { Length: >= 4 } c)
+            {
+                var r = new SKRect(c[0], c[1], c[0] + c[2], c[1] + c[3]);
+                local = local is { } cur ? SKRect.Intersect(cur, r) : r;
+            }
+
+            // 被裁掉的部分不参与命中：否则滚出列表的票券会盖住上面的按钮。
+            // 这里**不加 HitSlop** —— 容差是给手指的，可见性是硬约束。
+            if (local is { } view
+                && (lx < view.Left || lx > view.Right || ly < view.Top || ly > view.Bottom))
                 continue;
 
             if (n.HitAction.Length > 0 && Bounds(n) is { } b
@@ -268,22 +289,26 @@ public sealed class IslandCanvas
 
             if (n.Group.Length == 0) continue;
 
-            SKRect? inner = clip;
-            if (n.Clip is { Length: >= 4 } c)
-            {
-                var r = new SKRect(c[0], c[1], c[0] + c[2], c[1] + c[3]);
-                inner = inner is { } cur ? SKRect.Intersect(cur, r) : r;
-            }
-
-            // 滚动过的列表：内容整体上移了 offset，所以子节点的局部坐标要把 offset 加回去。
+            // 滚动过的列表：内容整体上移了 offset，所以子节点的局部坐标要把 offset 加回去，
+            // **clip 也要一起平移** —— 视窗本身不跟着内容走。
             float gx = lx, gy = ly;
+            SKRect? childClip = local;
             if (n.Id.Length > 0 && n.ScrollContent > 0f && scrollOffsets != null
                 && scrollOffsets.TryGetValue(n.Id, out float off) && off > 0f)
             {
-                if (n.ScrollAxis == "x") gx += off; else gy += off;
+                if (n.ScrollAxis == "x")
+                {
+                    gx += off;
+                    if (childClip is { } h) childClip = new SKRect(h.Left + off, h.Top, h.Right + off, h.Bottom);
+                }
+                else
+                {
+                    gy += off;
+                    if (childClip is { } v) childClip = new SKRect(v.Left, v.Top + off, v.Right, v.Bottom + off);
+                }
             }
 
-            if (HitTestNodes(n.Group, gx, gy, scrollOffsets, inner) is { } action)
+            if (HitTestNodes(n.Group, gx, gy, scrollOffsets, childClip) is { } action)
                 return action;
         }
         return null;
@@ -403,17 +428,25 @@ public sealed class IslandCanvas
         return r[0] == 0f && r[1] == 0f && r[2] == 0f && r[3] == 0f ? null : r;
     }
 
-    private static void DrawNodes(DrawContext ctx, CanvasNode[] nodes, float ox, float oy)
+    private static void DrawNodes(DrawContext ctx, CanvasNode[] nodes, float ox, float oy, SKRect? visible = null)
     {
-        foreach (var n in nodes) DrawNode(ctx, n, ox, oy);
+        foreach (var n in nodes) DrawNode(ctx, n, ox, oy, visible);
     }
 
-    /// <summary>悬停过渡进度：0 = 常态，1 = 完全悬停。按 animate.ms 线性推进，外面再套缓动。</summary>
-    private static float AdvanceHover(DrawContext ctx, CanvasNode n, float absX, float absY)
+    /// <summary>
+    /// 悬停过渡进度：0 = 常态，1 = 完全悬停。按 animate.ms 线性推进，外面再套缓动。
+    ///
+    /// <para><b>必须先过 clip</b>：被祖先裁掉的部分看不见，就不该有悬停态。
+    /// 以前只比 Bounds，列表滚过之后顶部那张「只剩一条边露在外面」的票券照样会抬起 1px，
+    /// 看起来就是「鼠标明明在按钮上，后面那张卡却自己动了」。</para>
+    /// </summary>
+    private static float AdvanceHover(DrawContext ctx, CanvasNode n, float absX, float absY, SKRect? visible)
     {
         bool hovered = false;
         if (ctx.Pointer is { } p && Bounds(n) is { } b)
-            hovered = p.X >= absX + b.Left - HitSlop && p.X <= absX + b.Right + HitSlop
+            hovered = (visible is not { } v
+                       || (p.X >= v.Left && p.X <= v.Right && p.Y >= v.Top && p.Y <= v.Bottom))
+                   && p.X >= absX + b.Left - HitSlop && p.X <= absX + b.Right + HitSlop
                    && p.Y >= absY + b.Top - HitSlop && p.Y <= absY + b.Bottom + HitSlop;
 
         float target = hovered ? 1f : 0f;
@@ -444,7 +477,7 @@ public sealed class IslandCanvas
         paint.Color = hover >= 0.999f ? target : Blend(baseColor, target, Ease(hover));
     }
 
-    private static void DrawNode(DrawContext ctx, CanvasNode n, float ox, float oy)
+    private static void DrawNode(DrawContext ctx, CanvasNode n, float ox, float oy, SKRect? visible)
     {
         var canvas = ctx.Canvas;
         int saved = canvas.Save();
@@ -452,6 +485,15 @@ public sealed class IslandCanvas
         // 绝对位置（只为悬停判定服务，绘制仍然靠 canvas 变换）
         float absX = ox, absY = oy;
         if (n.Translate is { Length: >= 2 } t) { absX += t[0]; absY += t[1]; }
+
+        // 本节点自己的 clip 建在「滚动平移之前」的局部坐标上（见下面 canvas 的调用顺序），
+        // 所以它换算成绝对坐标时**不能**减 scrollOff —— 视窗不跟着内容走。
+        if (n.Clip is { Length: >= 4 } clipBox)
+        {
+            var r = new SKRect(absX + clipBox[0], absY + clipBox[1],
+                absX + clipBox[0] + clipBox[2], absY + clipBox[1] + clipBox[3]);
+            visible = visible is { } cur ? SKRect.Intersect(cur, r) : r;
+        }
 
         // 滚动：先按 clip 建视窗，再把内容整体上移。岛仔的列表就是这么滚的。
         float scrollOff = 0f;
@@ -461,7 +503,7 @@ public sealed class IslandCanvas
             if (n.ScrollAxis == "x") absX -= scrollOff; else absY -= scrollOff;
         }
 
-        float hover = n.HasHover ? AdvanceHover(ctx, n, absX, absY) : 0f;
+        float hover = n.HasHover ? AdvanceHover(ctx, n, absX, absY, visible) : 0f;
         float eased = Ease(hover);
 
         if (n.Translate is { Length: >= 2 }) canvas.Translate(n.Translate[0], n.Translate[1]);
@@ -555,7 +597,7 @@ public sealed class IslandCanvas
                 DrawRectShape(canvas, n, new SKRect(ir[0], ir[1], ir[0] + ir[2], ir[1] + ir[3]), paint);
             }
 
-            if (n.Group.Length > 0) DrawNodes(ctx, n.Group, absX, absY);
+            if (n.Group.Length > 0) DrawNodes(ctx, n.Group, absX, absY, visible);
             canvas.RestoreToCount(saved);
             return;
         }
@@ -787,7 +829,7 @@ public sealed class IslandCanvas
         }
 
         // ── 组 ──
-        if (n.Group.Length > 0) DrawNodes(ctx, n.Group, absX, absY);
+        if (n.Group.Length > 0) DrawNodes(ctx, n.Group, absX, absY, visible);
 
         canvas.RestoreToCount(saved);
     }
