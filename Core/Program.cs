@@ -418,29 +418,39 @@ namespace NotchPeninsula
                         Logger.Debug($"窗口点击：X={e.X}, Y={e.Y}");
                         if (window.CurrentToast == null) return;
 
-                            try
-                            {
-                                var toast = window.CurrentToast;
+                           try
+{
+    var toast = window.CurrentToast;
+    if (toast == null) return;                       // 或记一条日志
 
-                                // 通知自带启动协议时优先交给应用自己（QQ 是 ntqq-notification://…）。
-                                // 后台那趟扫描可能还没跑到，点击时现补一刀，几十毫秒。
-                                if (string.IsNullOrEmpty(toast.LaunchUri))
-                                {
-                                    string? late = ToastAvatarProbe.TryResolveLaunchNow(toast.Title, toast.Body);
-                                    if (!string.IsNullOrEmpty(late)) toast.LaunchUri = late;
-                                }
+    // 通知自带启动协议时优先交给应用自己（QQ 是 ntqq-notification://…）
+    string? launch = toast.LaunchUri;                // ★ 先快照，别在 lambda 里读共享对象
+    if (string.IsNullOrEmpty(launch))
+    {
+        string? late = ToastAvatarProbe.TryResolveLaunchNow(toast.Title, toast.Body);
+        if (!string.IsNullOrEmpty(late)) launch = late;   // 只写局部变量，不写回 toast
+    }
 
-                                var (ok, msg) = await AppActivator.active_app(
-                                    toast.Aumid, toast.AppName, toast.Title, toast.LaunchUri,
-                                    toast.ConversationName);
+    string toastText = string.Join(" | ",
+        new[] { toast.Title, toast.Body }
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!.Trim()));
+    string? aumid = toast.Aumid, appName = toast.AppName;
 
-                                if (ok) window.clicked_info = true;
-                                else Logger.Warn($"[AppActivator] 唤醒失败：{msg}");
-                            }
-                        catch (Exception ex)
-                        {
-                            Logger.Error("[AppActivator] 异步唤醒异常", ex);
-                        }
+    int rc = await Task.Run(() => ToastActivatorProbe.ToastActive.Active(
+        aumid:          aumid,
+        appName:        appName,
+        toastText:      toastText,
+        launch:         launch,                          // string?，不用 ?.ToString()
+        useWpnDatabase: string.IsNullOrEmpty(launch))); // ★ 已有 launch 就别再扫库
+
+    if (ToastActivatorProbe.ActiveCodes.IsSuccess(rc)) window.clicked_info = true;
+    else Logger.Warn($"[AppActivator] 唤醒失败：{rc} / {ToastActivatorProbe.ActiveCodes.Describe(rc)}");
+}
+catch (Exception ex)
+{
+    Logger.Error("[AppActivator] 异步唤醒异常", ex);
+}
                     }
                 };
                 // 原生 MSP 接入（实验性，默认关）：失败不致命，MSP 起不来不该拖垮灵动岛本体。
