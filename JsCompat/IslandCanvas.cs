@@ -228,7 +228,10 @@ public sealed class IslandCanvas
             Pointer = pointer,
             Now = Environment.TickCount64,
         };
-        DrawNodes(ctx, Nodes, 0f, 0f);
+        // 根级可见区 = 画布设计尺寸。指针已经被换算到设计坐标（见 JsCompatDetailPage.TryToCanvas），
+        // 所以从画布边界起判才完整：画在画布外（y<0 的挂环 / 阴影溢出）的根节点不该有悬停态。
+        // 以前传 null = 「没有 clip」，根节点的可见性检查等于不检查。
+        DrawNodes(ctx, Nodes, 0f, 0f, new SKRect(0f, 0f, Width, Height));
         ctx.Dispose();
         canvas.Restore();
     }
@@ -250,6 +253,27 @@ public sealed class IslandCanvas
 
     /// <summary>手指级的容差：岛仔的胶囊只有 19px 高，贴着边缘点也要算中。</summary>
     private const float HitSlop = 2f;
+
+    /// <summary>
+    /// 两个裁剪区求交。返回 false = **完全没有交集**（该节点及其子树既不可见也不可点）。
+    ///
+    /// <para>为什么不能直接用 <c>SKRect.Intersect(a, b)</c>：它在无交集时返回的是
+    /// <c>SKRect.Empty</c>（0,0,0,0）而不是 null，和「一块真实的可见区」长得一模一样 ——
+    /// 后面的边界判定只在点恰好落在 (0,0) 时才拦得住，其余情况全靠运气。</para>
+    ///
+    /// <para>为什么不用 <c>cur.Intersect(r)</c> 实例版：SkiaSharp 2.88.8 里它返回 <b>void</b>
+    /// （只有静态版返回矩形），拿不到「有没有交集」这个信息。</para>
+    /// </summary>
+    private static bool TryIntersectClip(SKRect a, SKRect b, out SKRect result)
+    {
+        if (!a.IntersectsWith(b))
+        {
+            result = default;
+            return false;
+        }
+        result = SKRect.Intersect(a, b);
+        return true;
+    }
 
     private static string? HitTestNodes(CanvasNode[] nodes, float px, float py,
         IReadOnlyDictionary<string, float>? scrollOffsets, SKRect? clip)
@@ -273,7 +297,13 @@ public sealed class IslandCanvas
             if (n.Clip is { Length: >= 4 } c)
             {
                 var r = new SKRect(c[0], c[1], c[0] + c[2], c[1] + c[3]);
-                local = local is { } cur ? SKRect.Intersect(cur, r) : r;
+                if (local is { } cur)
+                {
+                    // 无交集 → 整棵子树直接不可点，也不必把空矩形传给子节点（见 TryIntersectClip）。
+                    if (!TryIntersectClip(cur, r, out var merged)) continue;
+                    local = merged;
+                }
+                else local = r;
             }
 
             // 被裁掉的部分不参与命中：否则滚出列表的票券会盖住上面的按钮。
@@ -492,7 +522,17 @@ public sealed class IslandCanvas
         {
             var r = new SKRect(absX + clipBox[0], absY + clipBox[1],
                 absX + clipBox[0] + clipBox[2], absY + clipBox[1] + clipBox[3]);
-            visible = visible is { } cur ? SKRect.Intersect(cur, r) : r;
+            if (visible is { } cur)
+            {
+                // 同 HitTestNodes：无交集 → 不画、不悬停，整棵子树一起跳过（见 TryIntersectClip）。
+                if (!TryIntersectClip(cur, r, out var merged))
+                {
+                    canvas.RestoreToCount(saved);
+                    return;
+                }
+                visible = merged;
+            }
+            else visible = r;
         }
 
         // 滚动：先按 clip 建视窗，再把内容整体上移。岛仔的列表就是这么滚的。

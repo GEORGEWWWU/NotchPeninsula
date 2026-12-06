@@ -7,7 +7,7 @@ using SkiaSharp;
 namespace NotchPeninsula
 {
     /// <summary>
-    /// 「JS 插件兼容」页里的设置子页：不弹窗，直接在内容区把插件清单里的
+    /// 「岛仔插件兼容」页里的设置子页：不弹窗，直接在内容区把插件清单里的
     /// <c>settings</c> schema 画成一张表单，右上角一个「返回」回到插件列表。
     ///
     /// <para>控件按类型给最省事但够用的形态：switch 是开关、choice 点一下循环切换、

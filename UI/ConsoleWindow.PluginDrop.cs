@@ -21,7 +21,7 @@ namespace NotchPeninsula
 
         private bool _pluginDropHovering;
 
-        // 拖到「JS 插件兼容」页的 zip：按岛仔插件导入（装进 plugins\js），不跳页签、不进插件中心
+        // 拖到「岛仔插件兼容」页的 zip：按岛仔插件导入（装进 plugins\js），不跳页签、不进插件中心
         private bool _jsDropMode;
 
         private bool _jsDropHovering;
@@ -192,7 +192,7 @@ namespace NotchPeninsula
 
                 bool allOk = okCount == zips.Count;
                 SetJsCompatHint(allOk
-                    ? $"已导入 {zips.Count} 个 JS 插件"
+                    ? $"已导入 {zips.Count} 个岛仔插件"
                     : (lastMsg.Length > 0 ? lastMsg : "导入失败"), !allOk);
 
                 // 拖进来没成功要立刻说清原因，只留一行红字太容易被当成"没反应"

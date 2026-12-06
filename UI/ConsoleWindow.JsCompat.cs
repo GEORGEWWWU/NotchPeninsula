@@ -6,7 +6,7 @@ using SkiaSharp;
 namespace NotchPeninsula
 {
     /// <summary>
-    /// 设置中心「JS 插件兼容」页（重写版）。
+    /// 设置中心「岛仔插件兼容」页（重写版）。
     ///
     /// <para><b>排布原则：</b>页头只放标题和一句说明，操作按钮单独一行，插件列表
     /// <b>一个插件一张卡片</b> —— 之前所有插件挤在一张大卡里，条数少时下面会拖出一大片空卡片，
@@ -164,7 +164,7 @@ namespace NotchPeninsula
 
             // 标题和「实验性」徽章共用一条中心线：各自按自己的字体度量落基线，
             // 不要一个用基线、一个用矩形顶，否则差个几像素会很明显。
-            const string title = "JS 插件兼容";
+            const string title = "岛仔插件兼容";
             float titleCenterY = JsPageTop + 14f;
             var titleMetrics = _uiTextPaint.FontMetrics;
             float titleBaseline = titleCenterY - (titleMetrics.Ascent + titleMetrics.Descent) / 2f;
@@ -174,7 +174,7 @@ namespace NotchPeninsula
             DrawInlineBadge(canvas, JsLeft + _uiTextPaint.MeasureText(title) + 8f, titleCenterY, "实验性");
 
             _subTextPaint.Color = SecondaryText;
-            canvas.DrawText($"针对 JS 插件的兼容层，拓宽插件系统能力 · 已安装 {entries.Count} · 启用 {enabled}",
+            canvas.DrawText($"针对岛仔插件的兼容层，拓宽插件系统能力 · 已安装 {entries.Count} · 启用 {enabled}",
                 JsLeft, JsPageTop + 40f, _subTextPaint);
 
             for (int i = 0; i < JsActionButtons.Length; i++)
@@ -312,7 +312,7 @@ namespace NotchPeninsula
             canvas.DrawRoundRect(zone, 8, 8, _dynamicStrokePaint);
             _dynamicStrokePaint.StrokeWidth = 1.5f;
 
-            const string dropHint = "松开鼠标以导入 JS 插件（.islandpkg / .zip）";
+            const string dropHint = "松开鼠标以导入岛仔插件（.islandpkg / .zip）";
             float hintW = _uiTextPaint.MeasureText(dropHint);
             float hintX = zone.MidX - hintW / 2f;
             float hintY = zone.MidY + 5f;

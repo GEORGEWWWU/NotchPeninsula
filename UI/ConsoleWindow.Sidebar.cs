@@ -75,7 +75,7 @@ namespace NotchPeninsula
         private static readonly string[] SidebarLabels =
         [
             "通用设置", "显示设置", "媒体设置", "交互设置", "关于软件",
-            "个性化中心", "我的插件", "插件市场", "实况窗管理", "静默模式设置", "JS 插件兼容"
+            "个性化中心", "我的插件", "插件市场", "实况窗管理", "静默模式设置", "岛仔插件兼容"
         ];
         private static readonly string[] SidebarIcons =
         [

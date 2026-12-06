@@ -680,6 +680,12 @@ public sealed class PluginManager
         bool changed = false;
         lock (_lock)
         {
+            // 兼容层可能比插件分批加载更早跑完（NotchWindow 里两个 Initialize 紧挨着）。
+            // 那时 _order 还是空的、保存的顺序全躺在 _rawOrder 里没迁移 —— 直接往空表里追加
+            // 再 SaveOrderList()，等于把注册表里那份完整顺序覆盖成「只有 JS 插件」。
+            // 所以先把保存的顺序迁进来，追加才发生在正确的位置上。
+            if (EnsureOrderLocked()) changed = true;
+
             foreach (var key in keys)
             {
                 if (string.IsNullOrEmpty(key) || ContainsOrder(key)) continue;
@@ -690,8 +696,13 @@ public sealed class PluginManager
             for (int i = _order.Count - 1; i >= 0; i--)
             {
                 string key = _order[i];
-                if (!JsCompatService.Instance.IsCompatKey(key)) continue;
+                // 用前缀判，不要用 IsCompatKey：包已经被删掉的 key 在兼容层那边查不到，
+                // 用 IsCompatKey 会 continue 掉，顺序表里的死 key 永远清不掉。
+                if (!LooksLikeCompatKey(key)) continue;
                 if (keys.Any(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase))) continue;
+                // 这一次没扫到 ≠ 被删了（包正被复制 / 清单瞬时读失败）：兼容层还留着条目就不动它。
+                if (JsCompatService.Instance.IsCompatKey(key)
+                    || JsCompatService.Instance.HasRetiredKey(key)) continue;
                 _order.RemoveAt(i);
                 changed = true;
             }
@@ -764,15 +775,30 @@ public sealed class PluginManager
 
     private void EnsureOrder()
     {
+        bool changed;
+        lock (_lock) changed = EnsureOrderLocked();
+        if (changed) SaveOrderList();
+    }
+
+    /// <summary>把 <c>_rawOrder</c>（注册表里保存的顺序）迁进 <c>_order</c>，补齐内置项与新插件。调用方必须已持 <c>_lock</c>。</summary>
+    private bool EnsureOrderLocked()
+    {
         bool changed = false;
-        lock (_lock)
+        if (!_orderMigrated)
         {
-            if (!_orderMigrated)
-            {
                 _orderMigrated = true;
                 foreach (var raw in _rawOrder)
                 {
                     if (Plugins.BuiltinWidgets.IsBuiltin(raw))
+                    {
+                        if (!ContainsOrder(raw)) { _order.Add(raw); changed = true; }
+                        continue;
+                    }
+
+                    // 岛仔 JS 插件的 Key（jscompat.<包 id>）不经过插件表，FindEntryByKeyOrId 永远返回 null。
+                    // 以前这里直接 continue → 每次启动都把它从保存的位置上摘掉，等兼容层扫完
+                    // 再由 SyncJsCompatDisplayKeys 追加到末尾 —— 用户看到的就是「JS 插件每次开机换位置」。
+                    if (LooksLikeCompatKey(raw))
                     {
                         if (!ContainsOrder(raw)) { _order.Add(raw); changed = true; }
                         continue;
@@ -804,9 +830,18 @@ public sealed class PluginManager
                 _order.Add(e.Key);
                 changed = true;
             }
-        }
-        if (changed) SaveOrderList();
+
+        return changed;
     }
+
+    /// <summary>
+    /// 只看前缀判断「这是个岛仔 JS 插件的显示 Key」。
+    ///
+    /// <para>不能用 <c>JsCompatService.IsCompatKey</c>：那个还要查兼容层当前扫到的包，
+    /// 而顺序迁移发生在兼容层初始化**之前**，那时它一个包都没扫到。</para>
+    /// </summary>
+    private static bool LooksLikeCompatKey(string? key)
+        => !string.IsNullOrEmpty(key) && key.StartsWith("jscompat.", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 更新安装前调用：把旧版在显示顺序里的位置按插件 Id 记下（旧 Key 马上会被 Remove 删掉，必须先记）。
@@ -940,9 +975,17 @@ public sealed class PluginManager
         try
         {
             string raw;
-            lock (_lock) raw = string.Join(";", _order);
+            lock (_lock)
+            {
+                // 顺序还没从注册表迁移进内存时（兼容层先跑完 / 启动早期就有人动顺序），
+                // 这时候的 _order 是个残缺表 —— 直接写回去就等于把用户保存的顺序清掉。
+                // 先补完迁移再写，宁可多写一次也不能覆盖成半成品。
+                if (!_orderMigrated) EnsureOrderLocked();
+                raw = string.Join(";", _order);
+            }
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegistryBase);
             key?.SetValue(OrderListValue, raw);
+            Logger.Info($"[PluginManager] 显示顺序已保存：{raw}");
         }
         catch (Exception ex)
         {

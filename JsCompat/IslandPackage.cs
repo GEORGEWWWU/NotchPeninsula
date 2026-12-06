@@ -166,7 +166,7 @@ public sealed class IslandPackage
     /// <summary>
     /// 这个 zip 是不是岛仔插件包（根目录有 <c>plugin.json</c>）。
     ///
-    /// <para>拖放用：拖到「JS 插件兼容」页的 zip，只有长得像岛仔包的才按 JS 插件导入；
+    /// <para>拖放用：拖到「岛仔插件兼容」页的 zip，只有长得像岛仔包的才按岛仔插件导入；
     /// 否则（普通原生插件包）还是走插件中心那套，别把人家装错地方。</para>
     /// </summary>
     public static bool LooksLikeIslandPackage(string path)

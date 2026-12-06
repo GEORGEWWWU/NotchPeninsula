@@ -106,6 +106,19 @@ public sealed class JsCompatService
            && key.StartsWith("jscompat.", StringComparison.OrdinalIgnoreCase)
            && Snapshot().Any(e => string.Equals(WidgetPluginId(e.Id), key, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// 这个 key 是不是「包已经不在了、但条目还留着」的退休插件。
+    ///
+    /// <para>宿主清顺序表里的死 key 时要用：包被删掉后 <see cref="IsCompatKey"/> 会返回 false，
+    /// 但只要条目还在 <c>_retired</c> 里（用户可能马上重新导入同一个 id），就不该把它的位置忘掉。</para>
+    /// </summary>
+    public bool HasRetiredKey(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return false;
+        lock (_lock)
+            return _retired.Any(e => string.Equals(WidgetPluginId(e.Id), key, StringComparison.OrdinalIgnoreCase));
+    }
+
     public bool TryGetDisplay(string key, out string name, out bool enabled, out bool shown)
     {
         foreach (var e in Snapshot())
@@ -213,7 +226,7 @@ public sealed class JsCompatService
         _initialized = true;
 
         // 默认**关闭**：兼容层是实验性能力，不该在用户没同意之前就跑别人的脚本。
-        // 想用的时候到「设置 → JS 插件兼容」把总开关打开（打开后立刻补一轮刷新）。
+        // 想用的时候到「设置 → 岛仔插件兼容」把总开关打开（打开后立刻补一轮刷新）。
         _globalEnabled = ReadSetting(GlobalEnabledKey, 0) != 0;
 
         Directory.CreateDirectory(RootDir);
@@ -273,19 +286,23 @@ public sealed class JsCompatService
                 entry.NextRunTick = 0;
                 byId.Remove(entry.Id);
             }
+            else if (PackageGone(entry.Package.SourcePath))
+            {
+                Retire(entry);
+            }
             else
             {
-                // 文件没了：组件保留（宿主没有反注册 API），打上 Retired 让折叠态/详情页立刻消失。
-                lock (_lock) _entries.Remove(entry);
-                lock (_lock) _retired.Add(entry);
-                entry.Retired = true;
-                entry.Output = new IslandOutput();
-                InvalidateLayout();
+                // 包还在磁盘上，只是这一轮没扫出来（正在复制 / 被杀软占着 / 清单读失败）。
+                // 以前这里一律按「删掉了」处理 —— 一次瞬时读失败就把插件永久从岛上摘掉，
+                // 而且退休的组件还留在宿主登记里变成僵尸，把后来重新导入的同名插件的右键吞掉。
+                Logger.Warn($"[JsCompat] {entry.Id} 这一轮没扫到（{entry.Package.SourcePath} 仍在），保留原登记");
             }
         }
 
         foreach (var pkg in byId.Values)
         {
+            if (Revive(pkg)) continue;   // 优先复活同 Id 的退休条目，绝不产生第二个同 Id 组件
+
             var entry = CreateEntry(pkg);
             entry.Enabled = true;
             entry.DisplayShown = true;
@@ -298,6 +315,73 @@ public sealed class JsCompatService
         SyncDisplayKeys();
         Wake();
         InvalidateLayout();
+    }
+
+    /// <summary>包文件 / 包目录是否真的从磁盘上消失了（读不出来 ≠ 被删）。</summary>
+    private static bool PackageGone(string? sourcePath)
+    {
+        if (string.IsNullOrEmpty(sourcePath)) return true;
+        try { return !File.Exists(sourcePath) && !Directory.Exists(sourcePath); }
+        catch { return false; }   // 判不了就当它还在，别误摘
+    }
+
+    /// <summary>
+    /// 退休：包没了 → 条目挪进 <c>_retired</c>，**并把组件从宿主登记里摘掉**。
+    ///
+    /// <para>以前只打 <c>Retired</c> 标志、组件继续留在宿主的 <c>_widgets</c> 里（当时的理由是
+    /// 「宿主没有反注册 API」）。代价是重新导入同一个 id 时会登记出**第二个同 Id 组件**，
+    /// 宿主按 Id 找组件永远命中排在前面的僵尸 → 右键被它吞掉、详情页永远展不开。
+    /// 现在宿主补了 <c>UnregisterWidget</c>，这里直接摘干净。</para>
+    /// </summary>
+    private void Retire(JsCompatEntry entry)
+    {
+        lock (_lock)
+        {
+            _entries.Remove(entry);
+            _retired.Add(entry);
+        }
+        entry.Retired = true;
+        entry.Output = new IslandOutput();
+
+        if (entry.Widget != null)
+        {
+            try { PluginManager.Instance.Host.UnregisterWidget(entry.Widget.Id); }
+            catch (Exception ex) { Logger.Warn($"[JsCompat] 摘除组件失败 {entry.Id}: {ex.Message}"); }
+            entry.Widget = null;
+        }
+
+        InvalidateLayout();
+        Logger.Info($"[JsCompat] 退休 {entry.Id}：包已不在插件目录，组件已从宿主摘除");
+    }
+
+    /// <summary>同 Id 的退休条目复活（重新导入 / 撤销删除）。返回 true = 已接管，不必再新建。</summary>
+    private bool Revive(IslandPackage pkg)
+    {
+        JsCompatEntry? found = null;
+        lock (_lock)
+        {
+            for (int i = _retired.Count - 1; i >= 0; i--)
+            {
+                if (!string.Equals(_retired[i].Id, pkg.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                found = _retired[i];
+                _retired.RemoveAt(i);
+                _entries.Add(found);
+                break;
+            }
+        }
+        if (found == null) return false;
+
+        found.Package = pkg;
+        found.Retired = false;
+        found.Output = new IslandOutput();
+        found.Enabled = true;
+        found.DisplayShown = true;
+        found.LastError = "";
+        found.LastNoticeId = "";
+        found.NextRunTick = 0;
+        RegisterWidget(found);
+        Logger.Info($"[JsCompat] 复活 {pkg.Id}：沿用原条目重新登记组件");
+        return true;
     }
 
     public void SetEnabled(string id, bool enabled)
@@ -344,6 +428,7 @@ public sealed class JsCompatService
 
             if (!SamePath(target, path)) File.Copy(path, target, true);
 
+            Logger.Info($"[JsCompat] 导入 {incomingId}：{path} → {target}");
             Rescan();
             return (true, "已导入 " + Path.GetFileName(target));
         }
@@ -461,6 +546,11 @@ public sealed class JsCompatService
 
             Rescan();
 
+            // 包在插件目录之外：磁盘上那份我们不碰，但登记必须真的摘掉。
+            // 以前这里只靠 Rescan（它看文件还在就保留），等于「移除」什么都没做。
+            if (outside && Snapshot().Any(e => ReferenceEquals(e, entry))) Retire(entry);
+
+            Logger.Info($"[JsCompat] 移除 {id}：已删除 {src}（包在目录外={outside}）");
             return outside
                 ? (true, $"已移除 {entry.Name}（包不在插件目录里，只摘掉了这条登记）")
                 : (true, "已删除 " + entry.Name);
@@ -493,6 +583,14 @@ public sealed class JsCompatService
 
     private void RegisterWidget(JsCompatEntry entry)
     {
+        // 清单读不出来（Id 为空）的包不该上岛：注册一个 "jscompat." 的空组件只会占位、抢预算，
+        // 还会把「加载失败」这件事藏起来 —— 那一行在设置页里本来就有红字说明。
+        if (entry.Id.Length == 0)
+        {
+            Logger.Warn($"[JsCompat] 跳过注册：包清单读不出 id（{entry.Package.SourcePath}）");
+            return;
+        }
+
         try
         {
             var widget = new JsCompatWidget(entry);
@@ -565,7 +663,25 @@ public sealed class JsCompatService
             entry.LastError = error;
             Logger.Warn($"[JsCompat] {pkg.Name} 刷新失败（{ms:F0}ms）：{error}");
             // 失败保留上一帧画面 —— 岛仔是「作废这次结果」，NPS 这边宁可留着旧数据也别闪成空白。
+            // 但**必须把错误写进快照**：否则 Output 一直是空的，组件的 OpenDetail 会因为
+            // 「没有 status / canvas / error」直接 return —— 右键一点反应都没有，
+            // 用户只会以为右键坏了，而真相是脚本报错。
+            var prev = entry.Output;
+            entry.Output = new IslandOutput
+            {
+                Card = prev.Card,
+                PinnedText = prev.PinnedText,
+                PinnedValue = prev.PinnedValue,
+                PinnedIcon = prev.PinnedIcon,
+                Status = prev.Status,
+                Canvas = prev.Canvas,
+                PinnedCanvas = prev.PinnedCanvas,
+                Storage = prev.Storage,
+                DurationMs = ms,
+                Error = error,
+            };
             entry.NextRunTick = Environment.TickCount64 + Math.Max(pkg.RefreshSeconds, 15) * 1000L;
+            InvalidateLayout();
             return;
         }
 

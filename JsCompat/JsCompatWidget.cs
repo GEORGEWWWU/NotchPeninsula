@@ -79,9 +79,27 @@ public sealed class JsCompatWidget : IAutoWidthWidget
 
     private void OpenDetail()
     {
-        if (_entry.Retired) return;
-        if (_entry.Output.Status == null && _entry.Output.Canvas == null && _entry.Output.Error.Length == 0) return;
-        try { _host?.OpenDetailPage(Id); }
+        if (_entry.Retired)
+        {
+            // 退休的组件现在会被宿主摘掉，正常走不到这里；留着这条是为了兜住
+            // 「摘除失败」的情况，并且**必须留痕** —— 静默 return 正是「右键没反应」的元凶之一。
+            Logger.Warn($"[JsCompat] {_entry.Id} 已退休，忽略这次展开");
+            return;
+        }
+
+        if (_host == null)
+        {
+            Logger.Warn($"[JsCompat] {_entry.Id} 没有宿主句柄（OnActivate 没跑到），无法展开详情页");
+            return;
+        }
+
+        // **不再因为「还没有输出」而静默 return**：新导入的插件脚本可能还没跑完，或者跑失败了，
+        // 那恰恰是用户最想看到原因的时刻。面板里本来就会画出错误 / 「这个插件没有 status 输出」。
+        // 以前这一行直接 return，表现就是「右键点了跟没点一样」。
+        if (_entry.Output.Status == null && _entry.Output.Canvas == null && _entry.Output.Error.Length == 0)
+            Logger.Info($"[JsCompat] {_entry.Id} 暂时没有输出，仍然展开详情页（面板显示空态）");
+
+        try { _host.OpenDetailPage(Id); }
         catch (Exception ex) { Logger.Warn($"[JsCompat] 打开详情页失败: {ex.Message}"); }
     }
 
