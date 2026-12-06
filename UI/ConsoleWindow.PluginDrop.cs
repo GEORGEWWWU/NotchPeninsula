@@ -190,9 +190,15 @@ namespace NotchPeninsula
                     Logger.Info($"[JsCompat] 拖入导入 {Path.GetFileName(path)}：{(ok ? "成功" : "失败")} — {msg}");
                 }
 
-                SetJsCompatHint(okCount == zips.Count
+                bool allOk = okCount == zips.Count;
+                SetJsCompatHint(allOk
                     ? $"已导入 {zips.Count} 个 JS 插件"
-                    : (lastMsg.Length > 0 ? lastMsg : "导入失败"), okCount != zips.Count);
+                    : (lastMsg.Length > 0 ? lastMsg : "导入失败"), !allOk);
+
+                // 拖进来没成功要立刻说清原因，只留一行红字太容易被当成"没反应"
+                if (!allOk)
+                    ShowJsError("导入失败",
+                        (lastMsg.Length > 0 ? lastMsg : "这个包没能装进来") + $"\n成功 {okCount} / {zips.Count}");
             }
             catch (Exception ex)
             {

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jint;
@@ -181,7 +181,8 @@ public static class IslandRuntime
     }
 
     /// <summary>把脚本返回的 JSON 解析成渲染用的快照。解析失败只记错误，不抛。</summary>
-    public static IslandOutput Parse(string rawJson, double elapsedMs, string error)
+    public static IslandOutput Parse(string rawJson, double elapsedMs, string error,
+        Func<string, string?>? resolveAsset = null)
     {
         var output = new IslandOutput { RawJson = rawJson, DurationMs = elapsedMs, Error = error };
         if (error.Length > 0 || rawJson.Length == 0) return output;
@@ -210,7 +211,7 @@ public static class IslandRuntime
             output.PinnedText = Text(pinned["text"]);
             output.PinnedValue = Text(pinned["value"]);
             output.PinnedIcon = Text(pinned["icon"]);
-            output.PinnedCanvas = IslandCanvas.Parse(pinned["canvas"]);
+            output.PinnedCanvas = IslandCanvas.Parse(pinned["canvas"], resolveAsset);
         }
 
         if (root["notice"] is JsonObject notice)
@@ -221,7 +222,7 @@ public static class IslandRuntime
         }
 
         if (root["status"] is JsonObject status) output.Status = ParseStatus(status);
-        output.Canvas = IslandCanvas.Parse(root["canvas"]);
+        output.Canvas = IslandCanvas.Parse(root["canvas"], resolveAsset);
         return output;
     }
 

@@ -122,7 +122,7 @@ namespace NotchPeninsula
             canvas.DrawRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 2f, ContentBottom + 2f),
                 _dynamicFillPaint);
 
-            if (JsConfigOpen) { RenderJsConfigPage(canvas); DrawJsDropOverlay(canvas); return; }
+            if (JsConfigOpen) { RenderJsConfigPage(canvas); DrawJsDropOverlay(canvas); DrawJsErrorModal(canvas); return; }
 
             DrawJsHeader(canvas);
 
@@ -138,6 +138,7 @@ namespace NotchPeninsula
                 canvas.DrawText("还没有岛仔插件。点「导入」选一个 .islandpkg，或直接把包拖进来。",
                     JsLeft + 16f, JsListTop + 34f, _subTextPaint);
                 DrawJsDropOverlay(canvas);
+                DrawJsErrorModal(canvas);
                 return;
             }
 
@@ -153,6 +154,7 @@ namespace NotchPeninsula
 
             DrawJsConfirmRemove(canvas);
             DrawJsDropOverlay(canvas);
+            DrawJsErrorModal(canvas);
         }
 
         private void DrawJsHeader(SKCanvas canvas)
@@ -230,6 +232,13 @@ namespace NotchPeninsula
 
         private bool IsJsCompatControlHovered(int x, int y)
         {
+            if (_jsErrorTitle.Length > 0)
+            {
+                _jsErrorHoverClose = JsErrorCloseRect.Contains(x, y);
+                _jsErrorHoverFolder = JsErrorFolderRect.Contains(x, y);
+                return true;
+            }
+
             if (_jsConfirmRemoveId.Length > 0)
             {
                 _jsConfirmHoverCancel = JsConfirmCancelRect.Contains(x, y);
@@ -316,6 +325,127 @@ namespace NotchPeninsula
             _uiTextPaint.Color = _fgColor;
         }
 
+        // ---- 加载失败弹窗 ----
+
+        // 插件加载/运行失败时，光在列表里写一行红字太容易被忽略：
+        // 用户点「导入」之后没反应，得能立刻看到到底哪一步错了。
+        private string _jsErrorTitle = "";
+        private string _jsErrorBody = "";
+        private bool _jsErrorHoverClose, _jsErrorHoverFolder;
+
+        private SKRect JsErrorCardRect
+        {
+            get
+            {
+                float cx = (CONTENT_L + WIDTH - CONTENT_RM) / 2f;
+                float cy = (TITLE_BAR_HEIGHT + ContentBottom) / 2f;
+                return new SKRect(cx - 230f, cy - 96f, cx + 230f, cy + 96f);
+            }
+        }
+
+        private SKRect JsErrorFolderRect
+        {
+            get { var r = JsErrorCardRect; return new SKRect(r.Right - 16f - 84f - 8f - 108f, r.Bottom - 16f - 30f, r.Right - 16f - 84f - 8f, r.Bottom - 16f); }
+        }
+
+        private SKRect JsErrorCloseRect
+        {
+            get { var r = JsErrorCardRect; return new SKRect(r.Right - 16f - 84f, r.Bottom - 16f - 30f, r.Right - 16f, r.Bottom - 16f); }
+        }
+
+        private void ShowJsError(string title, string body)
+        {
+            _jsErrorTitle = title;
+            _jsErrorBody = body.Length > 0 ? body : "没有更多信息，详情见「导出诊断包」里的日志。";
+            _jsErrorHoverClose = _jsErrorHoverFolder = false;
+            Render();
+        }
+
+        private void CloseJsError()
+        {
+            _jsErrorTitle = "";
+            _jsErrorBody = "";
+            Render();
+        }
+
+        private void DrawJsErrorModal(SKCanvas canvas)
+        {
+            if (_jsErrorTitle.Length == 0) return;
+
+            _dynamicFillPaint.Color = new SKColor(0, 0, 0, 168);
+            canvas.DrawRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 4f, ContentBottom + 4f),
+                _dynamicFillPaint);
+
+            var card = JsErrorCardRect;
+            _dynamicFillPaint.Color = new SKColor(0x2C, 0x2C, 0x2E);
+            canvas.DrawRoundRect(card, 12f, 12f, _dynamicFillPaint);
+
+            _uiTextPaint.Color = DangerText;
+            canvas.DrawText(_jsErrorTitle, card.Left + 20f, card.Top + 34f, _uiTextPaint);
+
+            // 报错正文按宽度折行：JS 的异常消息经常一整行长句，硬画会被卡片裁掉
+            _subTextPaint.Color = SecondaryText;
+            float y = card.Top + 60f;
+            float bottom = JsErrorFolderRect.Top - 14f;
+            foreach (string line in WrapJsText(_jsErrorBody, _subTextPaint, card.Width - 40f))
+            {
+                if (y > bottom) break;
+                canvas.DrawText(line, card.Left + 20f, y, _subTextPaint);
+                y += 18f;
+            }
+
+            DrawJsPill(canvas, JsErrorFolderRect, "插件目录", hovered: _jsErrorHoverFolder);
+            DrawJsPill(canvas, JsErrorCloseRect, "知道了", primary: true, hovered: _jsErrorHoverClose);
+        }
+
+        /// <summary>按像素宽度折行（中文按字符切，英文尽量在空格处断）。</summary>
+        private List<string> WrapJsText(string text, SKPaint paint, float maxWidth)
+        {
+            var lines = new List<string>();
+            if (maxWidth <= 10f) return lines;
+
+            foreach (string paragraph in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                string rest = paragraph.Trim();
+                if (rest.Length == 0) { lines.Add(""); continue; }
+
+                int guard = 0;
+                while (rest.Length > 0 && guard++ < 40)
+                {
+                    int take = rest.Length;
+                    if (paint.MeasureText(rest) > maxWidth)
+                    {
+                        take = 1;
+                        while (take < rest.Length && paint.MeasureText(rest[..(take + 1)]) <= maxWidth) take++;
+                        int space = rest.LastIndexOf(' ', Math.Min(take, rest.Length - 1));
+                        if (space > take / 2) take = space;
+                    }
+
+                    lines.Add(rest[..take].TrimEnd());
+                    rest = rest[take..].TrimStart();
+                }
+            }
+            return lines;
+        }
+
+        /// <summary>弹窗里的点击（模态）。</summary>
+        private bool HandleJsErrorClick(int x, int y)
+        {
+            if (JsErrorCloseRect.Contains(x, y) || !JsErrorCardRect.Contains(x, y))
+            {
+                CloseJsError();
+                return true;
+            }
+
+            if (JsErrorFolderRect.Contains(x, y))
+            {
+                OpenJsCompatFolder();
+                return true;
+            }
+
+            return true;
+        }
+
         // ---- 移除确认弹窗 ----
 
         private SKRect JsConfirmCardRect
@@ -392,6 +522,9 @@ namespace NotchPeninsula
         /// <summary>返回 true = 这次点击被本页消费。</summary>
         private bool HandleJsCompatClick(int x, int y)
         {
+            // 错误弹窗比确认弹窗更「上层」：它可能是导入失败后紧接着弹出来的
+            if (_jsErrorTitle.Length > 0) return HandleJsErrorClick(x, y);
+
             // 确认弹窗是模态：只认它自己的两个按钮，其它点击一律吃掉
             if (_jsConfirmRemoveId.Length > 0)
             {
@@ -461,6 +594,29 @@ namespace NotchPeninsula
                     // 删之前先问一句：包文件、设置、数据一起清掉，误点代价太大
                     _jsConfirmRemoveId = entry.Id;
                     Render();
+                    return true;
+                }
+
+                // 加载失败 / 运行异常：点卡片就把具体原因摊开，别让用户对着一行红字猜
+                if (entry.Package.LoadError.Length > 0)
+                {
+                    ShowJsError($"{entry.Name} 加载失败",
+                        $"{entry.Package.LoadError}\n包：{Path.GetFileName(entry.Package.SourcePath)}");
+                    return true;
+                }
+
+                if (entry.LastError.Length > 0)
+                {
+                    ShowJsError($"{entry.Name} 运行异常", entry.LastError);
+                    return true;
+                }
+
+                if (!entry.Package.IsScript)
+                {
+                    ShowJsError($"{entry.Name} 不能在兼容层运行",
+                        $"这个包的运行时是「{entry.Package.Runtime}」，不是 JS 脚本：\n" +
+                        "材质外观（appearance.material）和资源清单（assets）由岛仔自己的渲染器处理，" +
+                        "NPS 没有对应的管线，所以只列出来、不加载。");
                     return true;
                 }
 
@@ -543,6 +699,7 @@ namespace NotchPeninsula
 
                 var (ok, msg) = JsCompatService.Instance.Import(picked);
                 SetJsCompatHint(msg, !ok);
+                if (!ok) ShowJsError("导入失败", msg + "\n" + Path.GetFileName(picked));
             }
             catch (Exception ex)
             {

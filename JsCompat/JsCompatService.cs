@@ -556,7 +556,8 @@ public sealed class JsCompatService
 
         var input = BuildInput(entry, actionId);
         string raw = IslandRuntime.Execute(pkg.Script, input.ToJsonString(), out double ms, out string error);
-        var output = IslandRuntime.Parse(raw, ms, error);
+        // 画布里的 image 图元要按包内相对路径解析：把解析器带下去，图片在后台线程就解码好
+        var output = IslandRuntime.Parse(raw, ms, error, pkg.ResolveAsset);
         entry.LastDurationMs = ms;
 
         if (error.Length > 0)

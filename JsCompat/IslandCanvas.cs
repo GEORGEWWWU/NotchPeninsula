@@ -17,7 +17,7 @@ public sealed class IslandCanvas
     public float Height = 200f;
     public CanvasNode[] Nodes = Array.Empty<CanvasNode>();
 
-    public static IslandCanvas? Parse(JsonNode? node)
+    public static IslandCanvas? Parse(JsonNode? node, Func<string, string?>? resolveAsset = null)
     {
         // 多张画布（轮播 / 多页）：先取第一张，后面的版本再做翻页。
         if (node is JsonArray slides)
@@ -32,22 +32,22 @@ public sealed class IslandCanvas
             Width = Num(obj["width"]) ?? 400f,
             Height = Num(obj["height"]) ?? 200f,
         };
-        canvas.Nodes = ParseNodes(obj["nodes"]);
+        canvas.Nodes = ParseNodes(obj["nodes"], resolveAsset);
         return canvas.Nodes.Length == 0 ? null : canvas;
     }
 
-    private static CanvasNode[] ParseNodes(JsonNode? node)
+    private static CanvasNode[] ParseNodes(JsonNode? node, Func<string, string?>? resolveAsset)
     {
         if (node is not JsonArray arr) return Array.Empty<CanvasNode>();
         var list = new List<CanvasNode>(arr.Count);
         foreach (var item in arr)
         {
-            if (item is JsonObject o && ParseNode(o) is { } n) list.Add(n);
+            if (item is JsonObject o && ParseNode(o, resolveAsset) is { } n) list.Add(n);
         }
         return list.ToArray();
     }
 
-    private static CanvasNode? ParseNode(JsonObject o)
+    private static CanvasNode? ParseNode(JsonObject o, Func<string, string?>? resolveAsset)
     {
         string text = Str(o["text"]);
         string icon = Str(o["icon"]);
@@ -93,8 +93,26 @@ public sealed class IslandCanvas
             Translate = Floats(o["translate"]),
             Rotate = Num(o["rotate"]) ?? 0f,
             Clip = Floats(o["clip"]),
-            Group = ParseNodes(o["group"]),
+            Group = ParseNodes(o["group"], resolveAsset),
+            Image = Str(o["image"]),
+            ImageFit = Str(o["fit"]),
+            Shadow = Str(o["shadow"]),
         };
+
+        // 图片：包里相对路径（images/wallet.png）→ 本机绝对路径。解析阶段就把图解码一次，
+        // 免得渲染线程第一次画的时候去读盘。
+        if (n.Image.Length > 0 && resolveAsset != null)
+        {
+            n.ImagePath = resolveAsset(n.Image);
+            if (n.ImagePath != null) n.Bitmap = Images.Get(n.ImagePath);
+        }
+
+        // 循环动画：pulse = 呼吸（透明度），flow = 跑马灯（长文本横向滚）
+        if (o["loop"] is JsonObject loop)
+        {
+            n.LoopKind = Str(loop["kind"]);
+            n.LoopMs = Num(loop["period_ms"]) ?? 0f;
+        }
 
         // 可滚动区域（岛仔的 http 列表）：{ id, translate, clip, scroll:{axis, content}, group }
         n.Id = Str(o["id"]);
@@ -464,6 +482,14 @@ public sealed class IslandCanvas
         float opacity = n.Opacity;
         if (eased > 0f && n.HoverOpacity is float hoverOpacity)
             opacity *= 1f + (hoverOpacity - 1f) * eased;
+        // loop.pulse：呼吸灯。岛仔用它标「正在计时 / LIVE / 告警」，
+        // 一个周期里从 100% 淡到 45% 再回来（余弦，两端自然）。
+        if (n.LoopKind == "pulse" && n.LoopMs > 1f)
+        {
+            float phase = (ctx.Now % (long)n.LoopMs) / n.LoopMs;
+            opacity *= 0.45f + 0.55f * (0.5f + 0.5f * MathF.Cos(phase * MathF.PI * 2f));
+        }
+
         byte alpha = (byte)Math.Clamp(ctx.Alpha * opacity, 0, 255);
         var paint = ctx.Paint;
         paint.Style = SKPaintStyle.Fill;
@@ -472,6 +498,67 @@ public sealed class IslandCanvas
         paint.StrokeJoin = SKStrokeJoin.Round;
         paint.Shader = null;
         paint.PathEffect = null;
+
+        // ── 图片：image: "包内相对路径" + rect + fit ──
+        if (n.Image.Length > 0 && n.Rect is { Length: >= 4 } ir)
+        {
+            var bitmap = n.Bitmap ??= n.ImagePath != null ? Images.Get(n.ImagePath) : null;
+            if (bitmap != null)
+            {
+                var dst = new SKRect(ir[0], ir[1], ir[0] + ir[2], ir[1] + ir[3]);
+                var src = new SKRect(0, 0, bitmap.Width, bitmap.Height);
+                if (dst.Width > 0f && dst.Height > 0f)
+                {
+                    paint.Style = SKPaintStyle.Fill;
+                    paint.Shader = null;
+                    paint.PathEffect = null;
+                    paint.FilterQuality = SKFilterQuality.High;
+                    paint.Color = SKColors.White.WithAlpha(alpha);
+
+                    // fit 语义和 CSS 的 object-fit 一致：contain 保比例缩进框、cover 铺满裁掉多余、fill 拉伸
+                    string fit = n.ImageFit.Length > 0 ? n.ImageFit : "contain";
+                    if (fit == "fill")
+                    {
+                        canvas.DrawBitmap(bitmap, src, dst, paint);
+                    }
+                    else
+                    {
+                        float scale = fit == "cover"
+                            ? Math.Max(dst.Width / bitmap.Width, dst.Height / bitmap.Height)
+                            : Math.Min(dst.Width / bitmap.Width, dst.Height / bitmap.Height);
+
+                        float w = bitmap.Width * scale, h = bitmap.Height * scale;
+                        var inner = new SKRect(dst.MidX - w / 2f, dst.MidY - h / 2f,
+                            dst.MidX + w / 2f, dst.MidY + h / 2f);
+
+                        if (fit == "cover")
+                        {
+                            int clipDepth = canvas.Save();
+                            canvas.ClipRect(dst);
+                            canvas.DrawBitmap(bitmap, src, inner, paint);
+                            canvas.RestoreToCount(clipDepth);
+                        }
+                        else canvas.DrawBitmap(bitmap, src, inner, paint);
+                    }
+
+                    paint.FilterQuality = SKFilterQuality.Low;
+                }
+            }
+
+            if (n.Stroke.Length > 0 && n.Fill != null)
+            {
+                // 少数插件给图片加一个底板描边（例如选中框），照常画
+                paint.Style = SKPaintStyle.Stroke;
+                paint.Shader = null;
+                paint.PathEffect = null;
+                paint.Color = ResolveColor(n.Stroke, ctx.Theme, alpha);
+                DrawRectShape(canvas, n, new SKRect(ir[0], ir[1], ir[0] + ir[2], ir[1] + ir[3]), paint);
+            }
+
+            if (n.Group.Length > 0) DrawNodes(ctx, n.Group, absX, absY);
+            canvas.RestoreToCount(saved);
+            return;
+        }
 
         // ── 圆：circle: [x, y, r]（状态灯 / 折线点 / 进度环）──
         if (n.Circle is { Length: >= 3 } c && c[2] > 0f)
@@ -563,6 +650,19 @@ public sealed class IslandCanvas
             var r = new SKRect(n.Rect[0], n.Rect[1], n.Rect[0] + n.Rect[2], n.Rect[1] + n.Rect[3]);
             if (n.Fill != null)
             {
+                // shadow："md" 这类阴影先单独画一遍（带投影滤镜的形状），
+                // 再画本体 —— 岛仔的便签纸 / 日历就是靠这一层立在背景上。
+                if (n.ShadowFilter() is { } filter)
+                {
+                    ApplyPaint(ctx, paint, n.Fill, alpha, r);
+                    paint.Shader?.Dispose();
+                    paint.Shader = null;
+                    paint.Color = SKColors.Black.WithAlpha(alpha);
+                    paint.ImageFilter = filter;
+                    DrawRectShape(canvas, n, r, paint);
+                    paint.ImageFilter = null;
+                }
+
                 ApplyPaint(ctx, paint, n.Fill, alpha, r);
                 BlendHoverFill(ctx, paint, n, hover, alpha);
                 DrawRectShape(canvas, n, r, paint);
@@ -660,6 +760,23 @@ public sealed class IslandCanvas
             };
 
             string text = n.Text;
+
+            // loop.flow：跑马灯。max_width 挡不住的超长文本，岛仔会让它从右往左循环滚。
+            // 画两遍（本体 + 接在末尾的那一段）就有无缝循环的效果，外边由祖先 clip 收边。
+            if (n.LoopKind == "flow" && n.LoopMs > 1f && text.Length > 0)
+            {
+                float textW = paint.MeasureText(text);
+                float span = textW + 32f;                       // 两段之间留 32px 空档
+                float phase = (ctx.Now % (long)n.LoopMs) / n.LoopMs;
+                float offset = -phase * span;
+                canvas.DrawText(text, n.X + offset, n.Y, paint);
+                canvas.DrawText(text, n.X + offset + span, n.Y, paint);
+                paint.TextAlign = SKTextAlign.Left;
+                paint.Typeface = FontConfig.Normal;
+                canvas.RestoreToCount(saved);
+                return;
+            }
+
             // max_width 只用来「缩短文字」，**不能动对齐**：
             // 岛仔的票券天数是 { at:[196,21.5], align:"right", max_width:34 }，
             // 把 align 改成 Left 就等于从右边界继续往右画，直接溢出到票券外被裁掉。
@@ -809,6 +926,44 @@ public sealed class CanvasNode
     /// 结果卡片顶边变成一刀切的直角 —— 看着就像「日历上半截被裁了」。
     /// </summary>
     public float[]? Radii;
+
+    // ---- image 图元 ----
+    public string Image = "";
+    public string ImageFit = "";       // contain | cover | fill
+    public string? ImagePath;          // 解析后的本机路径；null = 图不存在，跳过
+
+    /// <summary>解码好的位图。挂在节点上，绘制时不再每帧 stat 文件。</summary>
+    public SKBitmap? Bitmap;
+
+    // ---- 循环动画（loop）----
+    public string LoopKind = "";       // pulse | flow
+    public float LoopMs;
+
+    // ---- 阴影 ----
+    public string Shadow = "";         // sm | md | lg
+
+    private SKImageFilter? _shadowFilter;
+    private bool _shadowBuilt;
+
+    /// <summary>投影滤镜（每个节点建一次，别每帧 CreateDropShadow）。</summary>
+    public SKImageFilter? ShadowFilter()
+    {
+        if (Shadow.Length == 0) return null;
+        lock (_roundRectGate)
+        {
+            if (_shadowBuilt) return _shadowFilter;
+            _shadowBuilt = true;
+            try
+            {
+                float dy = Shadow switch { "sm" => 1.5f, "lg" => 4f, _ => 2.5f };
+                float sigma = Shadow switch { "sm" => 1.5f, "lg" => 5f, _ => 3f };
+                _shadowFilter = SKImageFilter.CreateDropShadowOnly(0f, dy, sigma, sigma,
+                    new SKColor(0, 0, 0, 70));
+            }
+            catch { _shadowFilter = null; }
+            return _shadowFilter;
+        }
+    }
 
     // 圆角矩形路径只建一次（r 每帧不变）；绘制在渲染线程，加锁防输入线程同时取。
     private SKRoundRect? _roundRect;

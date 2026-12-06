@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -475,6 +476,58 @@ public sealed class IslandPackage
         int read = reader.ReadBlock(buffer, 0, cap);
         truncated = !reader.EndOfStream;
         return new string(buffer, 0, read);
+    }
+
+    /// <summary>
+    /// 包内相对路径 → 本机绝对路径（<c>image</c> 图元、自定义图标这类外部资源用）。
+    ///
+    /// <para>目录形态直接指过去；zip 形态按需把这一个文件解到
+    /// <c>_state\assets\&lt;id&gt;\&lt;包时间戳&gt;\...</c>，同一个包不会反复解。
+    /// 越界（<c>..</c> / 绝对路径）一律拒绝。</para>
+    /// </summary>
+    public string? ResolveAsset(string relative)
+    {
+        if (string.IsNullOrWhiteSpace(relative)) return null;
+        string rel = relative.Replace('\\', '/').TrimStart('/');
+        if (rel.Length == 0 || rel.Contains("..") || Path.IsPathRooted(rel)) return null;
+
+        try
+        {
+            if (Directory.Exists(SourcePath))
+            {
+                string? direct = ResolveWithin(SourcePath, rel);
+                return direct != null && File.Exists(direct) ? direct : null;
+            }
+
+            if (!File.Exists(SourcePath)) return null;
+
+            string cacheDir = Path.Combine(IslandPackage.RootDir, "_state", "assets",
+                SanitizeId(Id), Stamp.Ticks.ToString(CultureInfo.InvariantCulture));
+            string target = ResolveWithin(cacheDir, rel);
+            if (target == null) return null;
+            if (File.Exists(target)) return target;
+
+            using var zip = ZipFile.OpenRead(SourcePath);
+            var entry = zip.Entries.FirstOrDefault(
+                e => e.FullName.Replace('\\', '/').Equals(rel, StringComparison.OrdinalIgnoreCase));
+            if (entry == null || entry.Length > 4 * 1024 * 1024) return null;
+
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            entry.ExtractToFile(target, true);
+            return target;
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug($"[JsCompat] 解出资源失败 {relative}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static string SanitizeId(string id)
+    {
+        var sb = new System.Text.StringBuilder(id.Length);
+        foreach (char c in id) sb.Append(char.IsLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_');
+        return sb.Length == 0 ? "pkg" : sb.ToString();
     }
 
     private static string? ResolveWithin(string root, string relative)
