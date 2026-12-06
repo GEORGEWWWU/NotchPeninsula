@@ -555,6 +555,12 @@ namespace NotchPeninsula
             audio.VolumeSink = _media.TrySyncVolumeToJustSolo;
             PluginManager.Instance.Host.ReminderDisplayRequested += OnPluginReminder;
             PluginManager.Instance.Initialize();
+
+            // 岛仔（Daozai）JS 插件兼容层：扫 plugins\js，按周期在后台串行跑脚本，
+            // 结果以只读快照交给岛内组件。必须在插件宿主初始化之后（组件注册要用 Host）。
+            try { JsCompat.JsCompatService.Instance.Initialize(); }
+            catch (Exception ex) { Logger.Error("[JsCompat] 初始化失败", ex); }
+
             _ = InitializeListenerAsync();
 
             MediaHotkeys.Attach(_hwnd);
@@ -890,6 +896,8 @@ namespace NotchPeninsula
             _trayIcon = null;
 
             try { _media.Shutdown(); } catch { }
+
+            try { JsCompat.JsCompatService.Instance.Shutdown(); } catch { }
 
             try { Plugins.PluginManager.Instance.ShutdownAll(); }
             catch (Exception ex) { Logger.Error("释放插件失败", ex); }
@@ -2351,6 +2359,23 @@ namespace NotchPeninsula
                         return (IntPtr)1;
                     }
                     break;
+
+                case Win32.WM_MOUSEWHEEL:
+                    {
+                        // 详情页里的画布列表（岛仔的票券 / 课程表）要能滚：滚轮消息只有悬停在本窗口时
+                        // 才会来（Windows 10 起「滚动非活动窗口」默认开启），所以这里直接按命中矩形转发。
+                        if (!Renderer.HasActiveDetailPage) break;
+                        if (!Win32.GetCursorPos(out var wheelPt)) break;
+                        if (!Win32.ScreenToClient(hwnd, ref wheelPt)) break;
+
+                        int wheelDelta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
+                        if (wheelDelta == 0) break;
+
+                        float wheelX = wheelPt.x / _dpiScale;
+                        float wheelY = wheelPt.y / _dpiScale - 12f * _currentStyleProgress;
+                        if (Renderer.DispatchDetailPageWheel(wheelDelta, wheelX, wheelY)) return IntPtr.Zero;
+                        break;
+                    }
 
                 case Win32.WM_MOUSEMOVE:
                     {

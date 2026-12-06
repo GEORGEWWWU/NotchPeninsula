@@ -141,6 +141,12 @@ public interface IDetailPage
 
     void OnMouseLeave() { }
 
+    /// <summary>是否想接管滚轮。返回 false 时宿主不派发，避免吃掉岛体其它滚轮语义。</summary>
+    bool WantsWheel => false;
+
+    /// <summary>滚轮：delta 为 Windows 的 120 分之一单位（正=向上）。x/y 是详情页局部坐标。</summary>
+    void OnWheel(int delta, float x, float y) { }
+
     // ---- 双击 / 右键透传 ----
 
     bool AcceptsRightClick => false;

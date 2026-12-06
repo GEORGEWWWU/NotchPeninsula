@@ -183,7 +183,7 @@ namespace NotchPeninsula
         // 提示是「这一次操作的结论」，离开这一页再回来还挂着，会让人以为刚才又失败了一次。
         private void SwitchTab(int tab)
         {
-            if (tab < 0 || tab > 9 || tab == _selectedTab) return;
+            if (tab < 0 || tab > 10 || tab == _selectedTab) return;
 
             _selectedTab = tab;
             _dropdownOpen = false;
@@ -228,6 +228,7 @@ namespace NotchPeninsula
             _silentHotkeyHint = "";
             _fontHint = "";
             _soundHint = "";
+            _jsCompatHint = "";
         }
 
         private void SelectPersonalizeOption(DropdownKind kind, int option)
@@ -455,6 +456,10 @@ namespace NotchPeninsula
                 return;
             }
             else if (_selectedTab == 5 && clickedTab < 0 && HandlePersonalizeClick(hwnd, clickX, clickY))
+            {
+                return;
+            }
+            else if (_selectedTab == 10 && clickedTab < 0 && HandleJsCompatClick(clickX, clickY))
             {
                 return;
             }

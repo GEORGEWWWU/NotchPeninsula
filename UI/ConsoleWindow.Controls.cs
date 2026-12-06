@@ -212,6 +212,7 @@ namespace NotchPeninsula
                 8 => _liveWindowMediaHovered || _liveWindowHoverRow >= 0,
                 9 => _silentSwitchHovered || _silentToastHovered || _silentMediaHovered
                     || _hoveredSilentRow >= 0 || _hoveredSilentMoveUp >= 0 || _hoveredSilentMoveDown >= 0,
+                10 => IsJsCompatControlHovered(x, y),
                 _ => false
             };
         }

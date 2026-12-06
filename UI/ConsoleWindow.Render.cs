@@ -147,10 +147,11 @@ namespace NotchPeninsula
             float top = centerY - BADGE_H / 2f;
             var rect = new SKRect(left, top, left + w, top + BADGE_H);
 
-            _badgeBgPaint.Color = Overlay(17);
+            // 实验性统一黄色：和岛仔 JS 标签同一套色，别再用中性灰（看不出是「留意一下」）
+            _badgeBgPaint.Color = JsCompatTagColor.WithAlpha(34);
             canvas.DrawRoundRect(rect, BADGE_RADIUS, BADGE_RADIUS, _badgeBgPaint);
 
-            _badgeTextPaint.Color = SecondaryText;
+            _badgeTextPaint.Color = JsCompatTagColor;
             var fm = _badgeTextPaint.FontMetrics;
             float baseline = rect.MidY - (fm.Ascent + fm.Descent) / 2f;
             canvas.DrawText(text, rect.Left + BADGE_PAD_X, baseline, _badgeTextPaint);
@@ -515,7 +516,8 @@ namespace NotchPeninsula
         }
 
         private void DrawDisplayItem(SKCanvas canvas, float y, string name, bool isBuiltin, bool isShown, float hoverP,
-            bool enabled, bool hoverUp, bool hoverDown, bool hoverDrag, bool dragging, bool canUp, bool canDown)
+            bool enabled, bool hoverUp, bool hoverDown, bool hoverDrag, bool dragging, bool canUp, bool canDown,
+            bool isJsCompat = false)
         {
             if (dragging)
             {
@@ -535,15 +537,17 @@ namespace NotchPeninsula
             var box = new SKRect(boxX, boxY, boxX + boxS, boxY + boxS);
             DrawSettingsCheckBox(canvas, box, isShown, hoverP > 0.5f, enabled);
 
-            float tagW = isBuiltin ? _subTextPaint.MeasureText("内置") + 14f : 0f;
+            string tag = isBuiltin ? "内置" : isJsCompat ? "JS" : "";
+            float tagW = tag.Length > 0 ? _subTextPaint.MeasureText(tag) + 14f : 0f;
             float textX = box.Right + 10f;
             string shownName = TruncateText(name, _uiTextPaint, DISPLAY_DRAG_X - 12f - textX - tagW);
             _uiTextPaint.Color = !enabled ? Neutral(100) : isShown ? _fgColor : SecondaryText;
             canvas.DrawText(shownName, textX, y + 20.5f, _uiTextPaint);
             _uiTextPaint.Color = _fgColor;
 
-            if (isBuiltin)
-                DrawBuiltinTag(canvas, textX + _uiTextPaint.MeasureText(shownName) + 8f, y + 7f, enabled);
+            if (tag.Length > 0)
+                DrawBuiltinTag(canvas, textX + _uiTextPaint.MeasureText(shownName) + 8f, y + 7f, enabled,
+                    tag, isBuiltin ? AccentText : JsCompatTagColor);
 
             float cy = y + DISPLAY_ITEM_H / 2f;
             DrawDragHandle(canvas, DISPLAY_DRAG_X, cy, hoverDrag || dragging, enabled);
@@ -613,6 +617,20 @@ namespace NotchPeninsula
                     canvas.Save();
                     canvas.ClipRect(new SKRect(0f, top - 1f, MathF.Max(0f, SidebarWidth - 2f), top + TAB_ROW_H + 1f));
                     canvas.DrawText(SidebarLabels[tab], 54, top + 24, _uiTextPaint);
+
+                    // JS 插件兼容：侧栏宽度放不下「实验性」三个字，用一个黄点代替，
+                    // 悬停 tooltip 里给出完整说明（线索来自页面标题旁的同一个标签）。
+                    if (tab == 10)
+                    {
+                        float dotX = 54f + _uiTextPaint.MeasureText(SidebarLabels[tab]) + 6f;
+                        if (dotX + 6f < SidebarWidth - 4f)
+                        {
+                            _dynamicFillPaint.Color = new SKColor(0xE8, 0xB3, 0x4D,
+                                (byte)Math.Clamp(255f * labelAlpha, 0f, 255f));
+                            canvas.DrawCircle(dotX + 3f, top + TAB_ROW_H / 2f, 3f, _dynamicFillPaint);
+                        }
+                    }
+
                     canvas.Restore();
                     _uiTextPaint.Color = baseColor;
                 }
@@ -810,14 +828,18 @@ namespace NotchPeninsula
             _chevronPaint.Color = Neutral(150);
         }
 
-        // 下拉框和列表共用的内置项标签。
-        private float DrawBuiltinTag(SKCanvas canvas, float x, float top, bool enabled = true)
+        // 下拉框和列表共用的来源标签：内置=蓝，岛仔 JS 插件=黄。
+        private static readonly SKColor JsCompatTagColor = new(0xE8, 0xB3, 0x4D);
+
+        private float DrawBuiltinTag(SKCanvas canvas, float x, float top, bool enabled = true,
+            string tag = "内置", SKColor? color = null)
         {
-            const string tag = "内置";
             float tagW = _subTextPaint.MeasureText(tag) + 14f;
-            _dynamicFillPaint.Color = Overlay(enabled ? (byte)16 : (byte)7);
+            _dynamicFillPaint.Color = color.HasValue
+                ? color.Value.WithAlpha(enabled ? (byte)34 : (byte)14)
+                : Overlay(enabled ? (byte)16 : (byte)7);
             canvas.DrawRoundRect(new SKRect(x, top, x + tagW, top + 16f), 4, 4, _dynamicFillPaint);
-            _subTextPaint.Color = enabled ? SecondaryText : DisabledText;
+            _subTextPaint.Color = !enabled ? DisabledText : color ?? SecondaryText;
             canvas.DrawText(tag, x + 7f, top + 12.5f, _subTextPaint);
             _subTextPaint.Color = SecondaryText;
             return tagW;
@@ -962,7 +984,8 @@ namespace NotchPeninsula
                     _hoveredDisplayDrag == i,
                     (_displayDragActive && _displayDragRow == i) || _displayDragPendingRow == i,
                     rowEnabled && PluginManager.Instance.CanMoveDisplay(item.Key, -1),
-                    rowEnabled && PluginManager.Instance.CanMoveDisplay(item.Key, 1));
+                    rowEnabled && PluginManager.Instance.CanMoveDisplay(item.Key, 1),
+                    item.IsJsCompat);
             }
 
             if (maxFirstRow > 0 && visibleRows > 0)

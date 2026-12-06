@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Microsoft.Win32;
 using System.Windows.Threading;
+using NotchPeninsula.JsCompat;
 
 namespace NotchPeninsula.Plugins;
 
@@ -164,6 +165,9 @@ public sealed class PluginManager
     public event Action? Changed;
 
     public IReadOnlyList<string> Order { get { lock (_lock) return _order.ToArray(); } }
+
+    /// <summary>兼容层改了启用状态时调用：让「显示内容」等缓存快照失效。</summary>
+    public void NotifyDisplayChanged() => RaiseChanged();
 
     private PluginManager()
     {
@@ -356,6 +360,9 @@ public sealed class PluginManager
         public string Name { get; init; } = "";
         public bool IsShown { get; init; }
         public bool IsBuiltin { get; init; }
+
+        /// <summary>岛仔 JS 插件：显示内容里打一个「JS」标签，和内置项的「内置」区分开。</summary>
+        public bool IsJsCompat { get; init; }
     }
 
     public IReadOnlyList<DisplayItem> DisplayItems => BuildDisplayItems(silent: false);
@@ -387,6 +394,25 @@ public sealed class PluginManager
             var list = new List<DisplayItem>(_order.Count + BuiltinWidgets.Default.Length);
             foreach (var key in _order)
             {
+                // 岛仔 JS 插件：它们不在插件表里（宿主内置运行器直接注册组件），
+                // 但既然进了 _order，就必须在「显示内容」里有一行可勾选 / 可排序。
+                if (JsCompatService.Instance.IsCompatKey(key))
+                {
+                    if (silent) continue;
+                    if (!JsCompatService.Instance.TryGetDisplay(key, out string compatName, out bool compatEnabled, out bool compatShown)) continue;
+                    // 和普通插件一致：总开关关掉的不出现在「显示内容」里（要重新启用去 JS 插件兼容页）。
+                    if (!compatEnabled) continue;
+                    list.Add(new DisplayItem
+                    {
+                        Key = key,
+                        Name = compatName,
+                        IsShown = compatShown,
+                        IsBuiltin = false,
+                        IsJsCompat = true
+                    });
+                    continue;
+                }
+
                 if (BuiltinWidgets.IsBuiltin(key))
                 {
                     // 静默模式只保留「消息通知」这一项系统内容（状态跟随通用设置的总开关），
@@ -594,6 +620,14 @@ public sealed class PluginManager
     {
         if (string.IsNullOrEmpty(key)) return;
 
+        // JS 插件：勾选直接落到兼容层自己的启用表（包也留着，只是不参与排布）
+        if (JsCompatService.Instance.IsCompatKey(key))
+        {
+            JsCompatService.Instance.SetDisplayByKey(key, shown);
+            RaiseChanged();
+            return;
+        }
+
         if (BuiltinWidgets.IsBuiltin(key))
         {
             if (string.Equals(key, BuiltinWidgets.Clock, StringComparison.OrdinalIgnoreCase))
@@ -635,6 +669,38 @@ public sealed class PluginManager
         //（撤勾选 → 气泡挂起；重新勾选 → 恢复），与静默页同一套逻辑。
         try { SilentMode.SyncLiveWindowGates(); }
         catch (Exception ex) { Logger.Error("[显示设置] 同步实况窗挂起状态失败", ex); }
+    }
+
+    /// <summary>
+    /// 把 JS 插件包登记进显示顺序：新增的追加到末尾，已经不在的摘掉。
+    /// 调用方是兼容层（扫描 / 导入 / 移除之后），宿主不需要知道 JS 包的生命周期。
+    /// </summary>
+    public void SyncJsCompatDisplayKeys(IReadOnlyList<string> keys)
+    {
+        bool changed = false;
+        lock (_lock)
+        {
+            foreach (var key in keys)
+            {
+                if (string.IsNullOrEmpty(key) || ContainsOrder(key)) continue;
+                _order.Add(key);
+                changed = true;
+            }
+
+            for (int i = _order.Count - 1; i >= 0; i--)
+            {
+                string key = _order[i];
+                if (!JsCompatService.Instance.IsCompatKey(key)) continue;
+                if (keys.Any(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase))) continue;
+                _order.RemoveAt(i);
+                changed = true;
+            }
+        }
+
+        if (!changed) return;
+        SaveOrderList();
+        PushOrderToHost();
+        RaiseChanged();
     }
 
     public bool CanMoveDisplay(string key, int delta)
@@ -681,7 +747,7 @@ public sealed class PluginManager
     }
 
     private bool IsListedLocked(string key)
-        => BuiltinWidgets.IsBuiltin(key) || IsListedPluginLocked(key);
+        => BuiltinWidgets.IsBuiltin(key) || JsCompatService.Instance.IsCompatKey(key) || IsListedPluginLocked(key);
 
     private bool IsListedPluginLocked(string key)
     {
@@ -816,6 +882,9 @@ public sealed class PluginManager
             foreach (var item in _order)
             {
                 if (Plugins.BuiltinWidgets.IsBuiltin(item)) { list.Add(item); continue; }
+
+                // JS 插件的 Key 就是它在宿主侧的 pluginId，直接进顺序表
+                if (JsCompatService.Instance.IsCompatKey(item)) { list.Add(item); continue; }
 
                 var e = FindEntryByKeyOrId(item);
                 if (e != null && !string.IsNullOrEmpty(e.Id))

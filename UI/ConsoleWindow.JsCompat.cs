@@ -1,0 +1,554 @@
+﻿using System.Diagnostics;
+using System.IO;
+using NotchPeninsula.JsCompat;
+using SkiaSharp;
+
+namespace NotchPeninsula
+{
+    /// <summary>
+    /// 设置中心「JS 插件兼容」页（重写版）。
+    ///
+    /// <para><b>排布原则：</b>页头只放标题和一句说明，操作按钮单独一行，插件列表
+    /// <b>一个插件一张卡片</b> —— 之前所有插件挤在一张大卡里，条数少时下面会拖出一大片空卡片，
+    /// 看起来像罩了层玻璃（那其实是窗口半透明底透出的桌面模糊）。</para>
+    ///
+    /// <para>配置子页在 <c>ConsoleWindow.JsConfig.cs</c>；点卡片本身或「配置」都能进去。</para>
+    /// </summary>
+    public partial class ConsoleWindow
+    {
+        private const float JS_ACTION_H = 28f;
+        private const float JS_CARD_H = 66f;
+        private const float JS_CARD_GAP = 8f;
+        private const float JS_SWITCH_W = 42f;
+        private const float JS_SWITCH_H = 20f;
+        private const float JS_BTN_GAP = 8f;
+
+        private string _jsCompatHint = "";
+        private bool _jsCompatHintIsError;
+        private int _jsCompatHoverCard = -1;
+        private int _jsCompatHoverButton = -1;
+
+        // ---- 几何 ----
+
+        // 整个内容列左右各留 16：卡片、页头文字、操作按钮都对齐这条列宽，
+        // 不再像之前那样贴到内容区边缘（右侧也只到 28，视觉上是「顶到边」）。
+        private float JsLeft => CONTENT_L + 16f;
+        private float JsRight => WIDTH - CONTENT_RM - 16f;
+
+        private float JsPageTop => TITLE_BAR_HEIGHT + CARD_TOP_Y;
+        private float JsActionsTop => JsPageTop + 54f;
+        private float JsListTop => JsActionsTop + JS_ACTION_H + 18f;
+
+        private static readonly (string Text, float Width)[] JsActionButtons =
+        [
+            ("打开目录", 92f),
+            ("导入", 64f),
+            ("重新扫描", 92f),
+        ];
+
+        private SKRect JsActionRect(int index)
+        {
+            float x = JsLeft;
+            for (int i = 0; i < index; i++) x += JsActionButtons[i].Width + JS_BTN_GAP;
+            return new SKRect(x, JsActionsTop, x + JsActionButtons[index].Width, JsActionsTop + JS_ACTION_H);
+        }
+
+        private SKRect JsGlobalSwitchRect => new(JsRight - JS_SWITCH_W, JsActionsTop + 4f,
+            JsRight, JsActionsTop + 4f + JS_SWITCH_H);
+
+        private SKRect JsCardRect(int index)
+        {
+            float top = JsListTop + index * (JS_CARD_H + JS_CARD_GAP);
+            return new SKRect(JsLeft, top, JsRight, top + JS_CARD_H);
+        }
+
+        private static SKRect JsCardSwitchRect(SKRect card)
+            => new(card.Right - 16f - JS_SWITCH_W, card.MidY - JS_SWITCH_H / 2f,
+                card.Right - 16f, card.MidY + JS_SWITCH_H / 2f);
+
+        private static SKRect JsCardRemoveRect(SKRect card)
+        {
+            var sw = JsCardSwitchRect(card);
+            return new SKRect(sw.Left - 10f - 48f, card.MidY - 13f, sw.Left - 10f, card.MidY + 13f);
+        }
+
+        private static SKRect JsCardConfigRect(SKRect card)
+        {
+            var rm = JsCardRemoveRect(card);
+            return new SKRect(rm.Left - JS_BTN_GAP - 56f, card.MidY - 13f, rm.Left - JS_BTN_GAP, card.MidY + 13f);
+        }
+
+        private int JsVisibleCards()
+        {
+            float avail = ContentBottom - JsListTop;
+            return Math.Max(0, (int)((avail + JS_CARD_GAP) / (JS_CARD_H + JS_CARD_GAP)));
+        }
+
+        /// <summary>
+        /// 岛仔风格的胶囊按钮：整圆角 + 无描边，主按钮是实心强调色，普通按钮是一层很淡的填充。
+        /// 设置页里满地都是方角按钮会很吵，胶囊和小圆角卡片更搭。
+        /// </summary>
+        private void DrawJsPill(SKCanvas canvas, SKRect rect, string text,
+            bool primary = false, bool hovered = false, bool danger = false)
+        {
+            float radius = rect.Height / 2f;
+
+            if (primary)
+            {
+                _dynamicFillPaint.Color = AccentText.WithAlpha(hovered ? (byte)255 : (byte)225);
+                canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
+                _subTextPaint.Color = OnAccent;
+            }
+            else
+            {
+                _dynamicFillPaint.Color = Overlay(hovered ? (byte)28 : (byte)16);
+                canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
+                _subTextPaint.Color = danger ? DangerText : _fgColor;
+            }
+
+            _subTextPaint.TextSize = 12f;
+            float w = _subTextPaint.MeasureText(text);
+            canvas.DrawText(text, rect.MidX - w / 2f, rect.MidY + 4.2f, _subTextPaint);
+            _subTextPaint.TextSize = 11.5f;
+            _subTextPaint.Color = SecondaryText;
+        }
+
+        // ---- 渲染 ----
+
+        private void RenderTabJsCompat(SKCanvas canvas)
+        {
+            // 这页卡片少，空白处会露出窗口半透明底（亚克力 blur），先铺一层不透明底色。
+            _dynamicFillPaint.Color = new SKColor(0x20, 0x20, 0x20);
+            canvas.DrawRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 2f, ContentBottom + 2f),
+                _dynamicFillPaint);
+
+            if (JsConfigOpen) { RenderJsConfigPage(canvas); DrawJsDropOverlay(canvas); return; }
+
+            DrawJsHeader(canvas);
+
+            var entries = JsCompatService.Instance.Entries;
+            int visible = JsVisibleCards();
+            int shown = Math.Min(entries.Count, visible);
+
+            if (entries.Count == 0)
+            {
+                var empty = new SKRect(JsLeft, JsListTop, JsRight, JsListTop + 82f);
+                DrawSettingsCard(canvas, empty);
+                _subTextPaint.Color = SecondaryText;
+                canvas.DrawText("还没有岛仔插件。点「导入」选一个 .islandpkg，或直接把包拖进来。",
+                    JsLeft + 16f, JsListTop + 34f, _subTextPaint);
+                DrawJsDropOverlay(canvas);
+                return;
+            }
+
+            for (int i = 0; i < shown; i++)
+                DrawJsCard(canvas, entries[i], JsCardRect(i), i);
+
+            if (entries.Count > shown)
+            {
+                _subTextPaint.Color = SecondaryText;
+                canvas.DrawText($"还有 {entries.Count - shown} 个未显示",
+                    JsLeft + 16f, JsCardRect(Math.Max(0, shown - 1)).Bottom + 16f, _subTextPaint);
+            }
+
+            DrawJsConfirmRemove(canvas);
+            DrawJsDropOverlay(canvas);
+        }
+
+        private void DrawJsHeader(SKCanvas canvas)
+        {
+            var service = JsCompatService.Instance;
+            var entries = service.Entries;
+            int enabled = 0;
+            foreach (var e in entries) if (e.Enabled) enabled++;
+
+            // 标题和「实验性」徽章共用一条中心线：各自按自己的字体度量落基线，
+            // 不要一个用基线、一个用矩形顶，否则差个几像素会很明显。
+            const string title = "JS 插件兼容";
+            float titleCenterY = JsPageTop + 14f;
+            var titleMetrics = _uiTextPaint.FontMetrics;
+            float titleBaseline = titleCenterY - (titleMetrics.Ascent + titleMetrics.Descent) / 2f;
+
+            _uiTextPaint.Color = _fgColor;
+            canvas.DrawText(title, JsLeft, titleBaseline, _uiTextPaint);
+            DrawInlineBadge(canvas, JsLeft + _uiTextPaint.MeasureText(title) + 8f, titleCenterY, "实验性");
+
+            _subTextPaint.Color = SecondaryText;
+            canvas.DrawText($"针对 JS 插件的兼容层，拓宽插件系统能力 · 已安装 {entries.Count} · 启用 {enabled}",
+                JsLeft, JsPageTop + 40f, _subTextPaint);
+
+            for (int i = 0; i < JsActionButtons.Length; i++)
+            {
+                DrawJsPill(canvas, JsActionRect(i), JsActionButtons[i].Text,
+                    primary: i == 1, hovered: _jsCompatHoverButton == i);
+            }
+
+            var sw = JsGlobalSwitchRect;
+            const string label = "总开关";
+            float labelW = _subTextPaint.MeasureText(label);
+            _subTextPaint.Color = SecondaryText;
+            canvas.DrawText(label, sw.Left - 10f - labelW, sw.MidY + 4f, _subTextPaint);
+            DrawSettingsSwitch(canvas, sw, service.GlobalEnabled, false);
+
+            if (_jsCompatHint.Length > 0)
+            {
+                _subTextPaint.Color = _jsCompatHintIsError ? DangerText : SecondaryText;
+                DrawTextWithEmoji(canvas, _jsCompatHint, _subTextPaint,
+                    JsRight - JsLeft - 280f, JsRight,
+                    JsPageTop + 40f, rightAlign: true);
+                _subTextPaint.Color = SecondaryText;
+            }
+        }
+
+        private void DrawJsCard(SKCanvas canvas, JsCompatEntry entry, SKRect card, int index)
+        {
+            DrawSettingsCard(canvas, card);
+
+            bool hasError = entry.Package.LoadError.Length > 0 || entry.LastError.Length > 0;
+            _uiTextPaint.Color = entry.Enabled ? _fgColor : SecondaryText;
+            canvas.DrawText(TruncateText(entry.Name, _uiTextPaint, card.Width - 320f),
+                card.Left + 16f, card.Top + 27f, _uiTextPaint);
+
+            string state = entry.Package.LoadError.Length > 0 ? "加载失败"
+                : !entry.Package.IsScript ? "不支持"
+                : entry.LastError.Length > 0 ? "运行异常"
+                : !entry.Enabled ? "已停用"
+                : "运行中";
+            string version = entry.Package.Version.Length > 0 ? $"v{entry.Package.Version} · " : "";
+
+            _subTextPaint.Color = hasError ? DangerText : SecondaryText;
+            canvas.DrawText(TruncateText(version + state, _subTextPaint, card.Width - 320f),
+                card.Left + 16f, card.Top + 47f, _subTextPaint);
+            _subTextPaint.Color = SecondaryText;
+
+            DrawJsPill(canvas, JsCardConfigRect(card), "配置", hovered: _jsCompatHoverCard == index);
+            DrawJsPill(canvas, JsCardRemoveRect(card), "移除", danger: true);
+            DrawSettingsSwitch(canvas, JsCardSwitchRect(card), entry.Enabled, false);
+        }
+
+        // ---- 交互 ----
+
+        private bool IsJsCompatControlHovered(int x, int y)
+        {
+            if (_jsConfirmRemoveId.Length > 0)
+            {
+                _jsConfirmHoverCancel = JsConfirmCancelRect.Contains(x, y);
+                _jsConfirmHoverDelete = JsConfirmDeleteRect.Contains(x, y);
+                return true;
+            }
+
+            if (JsConfigOpen)
+            {
+                if (_jsSourceModalId.Length > 0)
+                {
+                    _jsSourceHoverPick = JsSourcePickRect.Contains(x, y);
+                    _jsSourceHoverRevoke = JsSourceRevokeRect.Contains(x, y);
+                    _jsSourceHoverCancel = JsSourceCancelRect.Contains(x, y);
+                    return true;
+                }
+
+                _jsSourceHoverRow = JsHasSourceSection && JsSourceCardRect().Contains(x, y);
+                if (_jsSourceHoverRow) return true;
+
+                _jsConfigBackHovered = JsConfigBackRect.Contains(x, y);
+                _jsConfigSaveHovered = JsConfigSaveButtonRect.Contains(x, y);
+                if (_jsConfigBackHovered || _jsConfigSaveHovered) return true;
+
+                // 字段行：整行可点（开关 / 色板 / 图标 / 按钮各自在行内），顺手刷新 hover 下标
+                _jsConfigHoveredRow = -1;
+                var fields = JsConfigFields();
+                for (int i = 0; i < fields.Count; i++)
+                {
+                    if (!fields[i].Value.Contains(x, y)) continue;
+                    _jsConfigHoveredRow = i;
+                    return true;
+                }
+
+                // 行内展开区（条目列表 / 条目表单）：也是可点区域
+                if (_jsListKey.Length > 0 && y >= _jsListBlockTop && y <= _jsListBlockTop + _jsListBlockH)
+                    return true;
+
+                return false;
+            }
+
+            // 顺带刷新 hover 索引（这个函数本来就跟着鼠标移动调用），按钮高亮才有反馈
+            _jsCompatHoverButton = -1;
+            _jsCompatHoverCard = -1;
+
+            for (int i = 0; i < JsActionButtons.Length; i++)
+                if (JsActionRect(i).Contains(x, y)) { _jsCompatHoverButton = i; return true; }
+
+            if (JsGlobalSwitchRect.Contains(x, y)) return true;
+
+            var entries = JsCompatService.Instance.Entries;
+            int shown = Math.Min(entries.Count, JsVisibleCards());
+            for (int i = 0; i < shown; i++)
+            {
+                var card = JsCardRect(i);
+                if (!card.Contains(x, y)) continue;
+                if (JsCardConfigRect(card).Contains(x, y)) { _jsCompatHoverCard = i; return true; }
+                return JsCardRemoveRect(card).Contains(x, y) || JsCardSwitchRect(card).Contains(x, y);
+            }
+            return false;
+        }
+
+        /// <summary>拖入时的落点提示：整页高亮 + 一句「松开就能导入」。</summary>
+        private void DrawJsDropOverlay(SKCanvas canvas)
+        {
+            if (!_jsDropHovering) return;
+
+            var zone = GetPluginDropZone();
+            _dynamicFillPaint.Color = AccentText.WithAlpha(36);
+            _dynamicStrokePaint.Color = AccentText;
+            _dynamicStrokePaint.StrokeWidth = 2f;
+            canvas.DrawRoundRect(zone, 8, 8, _dynamicFillPaint);
+            canvas.DrawRoundRect(zone, 8, 8, _dynamicStrokePaint);
+            _dynamicStrokePaint.StrokeWidth = 1.5f;
+
+            const string dropHint = "松开鼠标以导入 JS 插件（.islandpkg / .zip）";
+            float hintW = _uiTextPaint.MeasureText(dropHint);
+            float hintX = zone.MidX - hintW / 2f;
+            float hintY = zone.MidY + 5f;
+            _dynamicFillPaint.Color = AccentFill(false);
+            canvas.DrawRoundRect(new SKRect(hintX - 14, hintY - 22, hintX + hintW + 14, hintY + 10), 6, 6, _dynamicFillPaint);
+            _uiTextPaint.Color = OnAccent;
+            canvas.DrawText(dropHint, hintX, hintY, _uiTextPaint);
+            _uiTextPaint.Color = _fgColor;
+        }
+
+        // ---- 移除确认弹窗 ----
+
+        private SKRect JsConfirmCardRect
+        {
+            get
+            {
+                float cx = (CONTENT_L + WIDTH - CONTENT_RM) / 2f;
+                float cy = (TITLE_BAR_HEIGHT + ContentBottom) / 2f;
+                return new SKRect(cx - 210f, cy - 84f, cx + 210f, cy + 84f);
+            }
+        }
+
+        private SKRect JsConfirmCancelRect
+        {
+            get
+            {
+                var r = JsConfirmCardRect;
+                return new SKRect(r.Right - 16f - 84f - 8f - 84f, r.Bottom - 16f - 30f,
+                    r.Right - 16f - 84f - 8f, r.Bottom - 16f);
+            }
+        }
+
+        private SKRect JsConfirmDeleteRect
+        {
+            get
+            {
+                var r = JsConfirmCardRect;
+                return new SKRect(r.Right - 16f - 84f, r.Bottom - 16f - 30f, r.Right - 16f, r.Bottom - 16f);
+            }
+        }
+
+        /// <summary>
+        /// 删除确认：压暗整页 + 居中小卡 + 「取消 / 删除」。
+        /// 删除是不可撤销的（包文件、设置、storage 都得清），必须先问一次。
+        /// </summary>
+        private void DrawJsConfirmRemove(SKCanvas canvas)
+        {
+            if (_jsConfirmRemoveId.Length == 0) return;
+
+            var service = JsCompatService.Instance;
+            string name = _jsConfirmRemoveId;
+            foreach (var e in service.Entries)
+                if (string.Equals(e.Id, _jsConfirmRemoveId, StringComparison.OrdinalIgnoreCase)) { name = e.Name; break; }
+
+            // 遮罩：只压内容区，标题栏和侧栏保持原样（整窗变暗会像卡死）
+            _dynamicFillPaint.Color = new SKColor(0, 0, 0, 168);
+            canvas.DrawRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 4f, ContentBottom + 4f),
+                _dynamicFillPaint);
+
+            var card = JsConfirmCardRect;
+            _dynamicFillPaint.Color = new SKColor(0x2C, 0x2C, 0x2E);
+            canvas.DrawRoundRect(card, 12f, 12f, _dynamicFillPaint);
+
+            _uiTextPaint.Color = _fgColor;
+            canvas.DrawText("删除插件？", card.Left + 20f, card.Top + 36f, _uiTextPaint);
+
+            _subTextPaint.Color = SecondaryText;
+            canvas.DrawText($"「{name}」的包文件会从插件目录彻底删除，", card.Left + 20f, card.Top + 64f, _subTextPaint);
+            canvas.DrawText("它的设置和运行数据也会一起清掉，无法撤销。", card.Left + 20f, card.Top + 84f, _subTextPaint);
+
+            DrawJsPill(canvas, JsConfirmCancelRect, "取消", hovered: _jsConfirmHoverCancel);
+
+            var del = JsConfirmDeleteRect;
+            _dynamicFillPaint.Color = new SKColor(0xD9, 0x4A, 0x3F).WithAlpha(_jsConfirmHoverDelete ? (byte)255 : (byte)224);
+            canvas.DrawRoundRect(del, del.Height / 2f, del.Height / 2f, _dynamicFillPaint);
+            _subTextPaint.Color = SKColors.White;
+            _subTextPaint.TextSize = 12f;
+            float tw = _subTextPaint.MeasureText("删除");
+            canvas.DrawText("删除", del.MidX - tw / 2f, del.MidY + 4.2f, _subTextPaint);
+            _subTextPaint.TextSize = 11.5f;
+            _subTextPaint.Color = SecondaryText;
+        }
+
+        /// <summary>返回 true = 这次点击被本页消费。</summary>
+        private bool HandleJsCompatClick(int x, int y)
+        {
+            // 确认弹窗是模态：只认它自己的两个按钮，其它点击一律吃掉
+            if (_jsConfirmRemoveId.Length > 0)
+            {
+                if (JsConfirmCancelRect.Contains(x, y))
+                {
+                    _jsConfirmRemoveId = "";
+                    Render();
+                    return true;
+                }
+
+                if (JsConfirmDeleteRect.Contains(x, y))
+                {
+                    string id = _jsConfirmRemoveId;
+                    _jsConfirmRemoveId = "";
+                    var (ok, msg) = JsCompatService.Instance.Remove(id);
+                    SetJsCompatHint(msg, !ok);
+                    return true;
+                }
+
+                return true;
+            }
+
+            if (JsConfigOpen) return HandleJsConfigClick(x, y);
+
+            var service = JsCompatService.Instance;
+
+            for (int i = 0; i < JsActionButtons.Length; i++)
+            {
+                if (!JsActionRect(i).Contains(x, y)) continue;
+                switch (i)
+                {
+                    case 0: OpenJsCompatFolder(); break;
+                    case 1: ImportJsCompatPackage(); break;
+                    case 2:
+                        service.Rescan();
+                        SetJsCompatHint($"已重新扫描：{service.Entries.Count} 个包");
+                        break;
+                }
+                return true;
+            }
+
+            if (JsGlobalSwitchRect.Contains(x, y))
+            {
+                service.GlobalEnabled = !service.GlobalEnabled;
+                SetJsCompatHint(service.GlobalEnabled ? "总开关已打开" : "总开关已关闭，所有岛仔插件停止刷新");
+                return true;
+            }
+
+            var entries = service.Entries;
+            int shown = Math.Min(entries.Count, JsVisibleCards());
+            for (int i = 0; i < shown; i++)
+            {
+                var card = JsCardRect(i);
+                if (!card.Contains(x, y)) continue;
+
+                var entry = entries[i];
+
+                if (JsCardSwitchRect(card).Contains(x, y))
+                {
+                    service.SetEnabled(entry.Id, !entry.Enabled);
+                    SetJsCompatHint(entry.Enabled ? $"已停用 {entry.Name}" : $"已启用 {entry.Name}");
+                    return true;
+                }
+
+                if (JsCardRemoveRect(card).Contains(x, y))
+                {
+                    // 删之前先问一句：包文件、设置、数据一起清掉，误点代价太大
+                    _jsConfirmRemoveId = entry.Id;
+                    Render();
+                    return true;
+                }
+
+                // 只有「配置」按钮进设置子页：点卡片空白不该跳页（那只是「看一眼这一行」）
+                if (!JsCardConfigRect(card).Contains(x, y)) return true;
+
+                if (entry.Package.Settings.Count == 0)
+                {
+                    SetJsCompatHint($"{entry.Name} 没有可配置项");
+                    return true;
+                }
+
+                BeginJsConfig(entry);
+                Render();
+                return true;
+            }
+
+            return false;
+        }
+
+        // ---- 提示自动消失 ----
+        // 提示是「这一次操作的结论」，一直挂着会被当成常驻状态（尤其是导入失败那种红字）。
+        // 换页时 ClearTransientHints 也会清；这里再加一条计时，停在原地 6 秒也会自己退场。
+        private static readonly IntPtr JS_HINT_TIMER_ID = new IntPtr(0x4A53);   // "JS"
+        private const int JS_HINT_MS = 6000;
+        private bool _jsHintTimerOn;
+        private long _jsHintDeadline;
+
+        private void SetJsCompatHint(string text, bool error = false)
+        {
+            _jsCompatHint = text;
+            _jsCompatHintIsError = error;
+            _jsHintDeadline = Environment.TickCount64 + JS_HINT_MS;
+            if (!_jsHintTimerOn && _hwnd != IntPtr.Zero &&
+                Win32.SetTimer(_hwnd, JS_HINT_TIMER_ID, 500, IntPtr.Zero) != IntPtr.Zero)
+                _jsHintTimerOn = true;
+            Render();
+        }
+
+        private bool TickJsCompatHint(IntPtr timerId)
+        {
+            if (timerId != JS_HINT_TIMER_ID || !_jsHintTimerOn) return false;
+            if (Environment.TickCount64 < _jsHintDeadline) return true;
+
+            _jsCompatHint = "";
+            _jsCompatHintIsError = false;
+            if (_hwnd != IntPtr.Zero) Win32.KillTimer(_hwnd, JS_HINT_TIMER_ID);
+            _jsHintTimerOn = false;
+            Render();
+            return true;
+        }
+
+        private void OpenJsCompatFolder()
+        {
+            try
+            {
+                Directory.CreateDirectory(JsCompatService.Instance.RootDir);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"\"{JsCompatService.Instance.RootDir}\"",
+                    UseShellExecute = true,
+                });
+                SetJsCompatHint("已打开插件目录");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"[JsCompat] 打开目录失败: {ex.Message}");
+                SetJsCompatHint("打开目录失败：" + ex.Message, true);
+            }
+        }
+
+        private void ImportJsCompatPackage()
+        {
+            try
+            {
+                string? picked = ShowOpenFileDialog(_hwnd, "选择岛仔插件包",
+                    "岛仔插件包 (*.islandpkg;*.zip)\0*.islandpkg;*.zip\0所有文件 (*.*)\0*.*\0");
+                if (picked == null) return;
+
+                var (ok, msg) = JsCompatService.Instance.Import(picked);
+                SetJsCompatHint(msg, !ok);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("[JsCompat] 导入异常", ex);
+                SetJsCompatHint("导入失败：" + ex.Message, true);
+            }
+        }
+    }
+}

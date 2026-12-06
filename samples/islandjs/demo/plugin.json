@@ -1,0 +1,16 @@
+{
+  "id": "demo.jscompat",
+  "name": "岛仔兼容示例",
+  "description": "验证 NPS 的岛仔 JS 插件兼容层：文字卡 + 常驻条 + 状态页 + storage 持久化。",
+  "version": "1.0.0",
+  "api": 1,
+  "owner": "status",
+  "entry": "main.js",
+  "refreshSeconds": 30,
+  "capabilities": ["card", "island.pinned", "status.page"],
+  "settings": [
+    { "key": "title", "label": "标题", "type": "string", "default": "发薪倒计时" },
+    { "key": "target", "label": "目标日期", "type": "date", "default": "2026-12-15" }
+  ],
+  "permissions": {}
+}

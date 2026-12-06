@@ -71,16 +71,16 @@ namespace NotchPeninsula
         private bool _trackingSidebarMouse;
         private const string SidebarToggleGlyph = "\uE700";
         private static readonly SKRect SidebarToggleRect = new(10, TitleBarCenterY - 12, 50, TitleBarCenterY + 12);
-        private static readonly int[] SidebarOrder = [5, 0, 1, 9, 8, 2, 3, 6, 7, 4];
+        private static readonly int[] SidebarOrder = [5, 0, 1, 9, 8, 2, 3, 6, 7, 10, 4];
         private static readonly string[] SidebarLabels =
         [
             "通用设置", "显示设置", "媒体设置", "交互设置", "关于软件",
-            "个性化中心", "我的插件", "插件市场", "实况窗管理", "静默模式设置"
+            "个性化中心", "我的插件", "插件市场", "实况窗管理", "静默模式设置", "JS 插件兼容"
         ];
         private static readonly string[] SidebarIcons =
         [
             "\uE713", "\uE7F4", "\uE8D6", "\uE7C9", "\uE946",
-            "\uE790", "\uE74C", "\uE719", "\uE7F8", "\uE91C"
+            "\uE790", "\uE74C", "\uE719", "\uE7F8", "\uE91C", "\uE943"
         ];
         private static readonly SKPaint SidebarIconPaint = new()
         {
@@ -130,7 +130,7 @@ namespace NotchPeninsula
                 return;
             string? text = _sidebarToggleHovered ? (SidebarCollapsed ? "展开侧栏" : "收起侧栏")
                 : !SidebarCollapsed ? null
-                : _hoveredTab >= 0 ? SidebarLabels[_hoveredTab]
+                : _hoveredTab >= 0 ? SidebarLabels[_hoveredTab] + (_hoveredTab == 10 ? "（实验性）" : "")
                 : _cacheCleanHovered ? "清理解包缓存"
                 : _aboutExportHovered ? "导出诊断包" : null;
             if (text == null)

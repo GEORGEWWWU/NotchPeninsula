@@ -1,4 +1,4 @@
-using System.Drawing.Imaging;
+﻿using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using SkiaSharp;
@@ -78,15 +78,14 @@ namespace NotchPeninsula
         private const int DISPLAY_MAX_ROWS = 10;
         private const float DISPLAY_CARD_Y = CARD_TOP_Y;
 
-        // 「显示内容」列表卡片的高度只装得下真实行数（最多 DISPLAY_MAX_ROWS，最多到内容区底边）：
-        // 只有三条内容时，卡片就停在第三条下面一点，不再按行数上限撑满右栏。
+        // 「显示内容」列表卡片撑满右栏到底边（下沿只留一点白）。
+        // 以前按真实行数收短，条数少时右栏下方会空出一大块，和左边卡片不齐。
         private float DISPLAY_CARD_H
         {
             get
             {
-                int rows = Math.Clamp(CurrentDisplayList.Count, 1, DISPLAY_MAX_ROWS);
-                float contentH = DISPLAY_FIRST_ROW_Y + rows * DISPLAY_ROW_H + CARD_BOTTOM_PAD;
-                return Math.Max(0f, Math.Min(contentH, ContentBottom - (TITLE_BAR_HEIGHT + DISPLAY_CARD_Y)));
+                float full = ContentBottom - (TITLE_BAR_HEIGHT + DISPLAY_CARD_Y) - 6f;
+                return Math.Max(0f, full);
             }
         }
         private float DisplayListScrollbarX => WIDTH - CONTENT_RM - 7f;
@@ -947,8 +946,10 @@ namespace NotchPeninsula
         {
             // 可视行数按**卡片实际高度**算，而不是写死 MAX_ROWS ——
             // 卡片被限制在窗口剩余空间里，行数超出的部分交给列表内部滚动。
+            // 卡片现在撑满右栏，可视行数就按卡片能放下多少算（不再被 MAX_ROWS 截到 10，
+            // 否则下面明明还有空间、第 11 行以后却只能靠滚轮找）。
             int fitRows = Math.Max(1, (int)((DISPLAY_CARD_H - DISPLAY_FIRST_ROW_Y) / DISPLAY_ROW_H));
-            int maxRows = Math.Min(fitRows, DISPLAY_MAX_ROWS);
+            int maxRows = fitRows;
             int total = CurrentDisplayList.Count;
             visibleRows = Math.Min(total, maxRows);
             maxFirstRow = Math.Max(0, total - visibleRows);
@@ -1740,6 +1741,7 @@ namespace NotchPeninsula
                         return IntPtr.Zero;
                     }
                     if (TickMarketHint(wParam)) return IntPtr.Zero;
+                    if (TickJsCompatHint(wParam)) return IntPtr.Zero;
                     break;
 
                 case Win32.WM_IME_SETCONTEXT:
@@ -1951,6 +1953,26 @@ namespace NotchPeninsula
                         return IntPtr.Zero;
                     }
 
+                    if (_selectedTab == 10)
+                    {
+                        // JS 插件兼容：只有进了配置子页才有内容可滚
+                        if (!JsConfigOpen) return IntPtr.Zero;
+
+                        int steps = (short)((wParam.ToInt64() >> 16) & 0xFFFF) / 120;
+                        if (steps != 0)
+                        {
+                            float max = JsConfigMaxScroll();
+                            float target = Math.Clamp(_jsConfigScroll - steps * 56f, 0f, max);
+                            if (Math.Abs(target - _jsConfigScroll) > 0.01f)
+                            {
+                                _jsConfigScroll = target;
+                                SyncHoverFromCursor();
+                                Render();
+                            }
+                        }
+                        return IntPtr.Zero;
+                    }
+
                     if (_selectedTab == 9)
                     {
                         int steps = (short)((wParam.ToInt64() >> 16) & 0xFFFF) / 120;
@@ -2014,6 +2036,7 @@ namespace NotchPeninsula
                     return IntPtr.Zero;
 
                 case Win32.WM_CHAR:
+                    if (HandleJsConfigKey(-1, (char)(wParam.ToInt64() & 0xFFFF))) return IntPtr.Zero;
                     if (HandleMarketSearchKey(-1, (char)(wParam.ToInt64() & 0xFFFF))) return IntPtr.Zero;
                     break;
 
@@ -2021,6 +2044,7 @@ namespace NotchPeninsula
                     if (HandleHotkeyRecording(Win32.Low32(wParam))) return IntPtr.Zero;
                     if (HandleIslandHotkeyRecording(Win32.Low32(wParam))) return IntPtr.Zero;
                     if (HandleSilentHotkeyRecording(Win32.Low32(wParam))) return IntPtr.Zero;
+                    if (HandleJsConfigKey(Win32.Low32(wParam), '\0')) return IntPtr.Zero;
                     if (HandleMarketSearchKey(Win32.Low32(wParam), '\0')) return IntPtr.Zero;
                     break;
 
@@ -2201,6 +2225,7 @@ namespace NotchPeninsula
             else if (_selectedTab == 7) RenderTabMarket(canvas);
             else if (_selectedTab == 8) RenderTabLiveWindows(canvas);
             else if (_selectedTab == 9) RenderTabSilentMode(canvas);
+            else if (_selectedTab == 10) RenderTabJsCompat(canvas);
             canvas.Restore();
 
             // 弹窗统一画在页内容之上，不分页签：只画在 6、7 会变成
