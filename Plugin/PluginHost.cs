@@ -213,7 +213,9 @@ public sealed class PluginHost
         if (dup == null) return;
 
         Logger.Warn($"[PluginHost] 组件 Id 重复（{widget.Id}），旧实例已被替换");
-        UnregisterWidget(widget.Id);
+        // 传 dup.Id 而不是 widget.Id：两边大小写不敏感相等，行为完全一样，
+        // 但这里要表达的是「摘掉刚找到的那个旧实例」，写 dup 读起来不用回头去比对参数。
+        UnregisterWidget(dup.Id);
     }
 
     /// <summary>
