@@ -1314,6 +1314,31 @@ namespace NotchPeninsula
             }
         }
 
+        /// <summary>滚轮派发：只在鼠标位于详情页矩形内、且这页声明 WantsWheel 时才给。</summary>
+        public static bool DispatchDetailPageWheel(int delta, float x, float y)
+        {
+            lock (_pluginSlotLock)
+            {
+                var page = _detailHitPage;
+                if (page == null) return false;
+
+                var r = _detailHitRect;
+                if (x < r.Left || x > r.Right || y < r.Top || y > r.Bottom) return false;
+
+                try
+                {
+                    if (!page.WantsWheel) return false;
+                    page.OnWheel(delta, x - r.Left, y - r.Top);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("[Renderer] 详情页滚轮回调异常", ex);
+                    return false;
+                }
+            }
+        }
+
         public static void DispatchDetailPageMouseLeave()
         {
             lock (_pluginSlotLock)

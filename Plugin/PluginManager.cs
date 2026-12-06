@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Microsoft.Win32;
 using System.Windows.Threading;
+using NotchPeninsula.JsCompat;
 
 namespace NotchPeninsula.Plugins;
 
@@ -164,6 +165,9 @@ public sealed class PluginManager
     public event Action? Changed;
 
     public IReadOnlyList<string> Order { get { lock (_lock) return _order.ToArray(); } }
+
+    /// <summary>兼容层改了启用状态时调用：让「显示内容」等缓存快照失效。</summary>
+    public void NotifyDisplayChanged() => RaiseChanged();
 
     private PluginManager()
     {
@@ -356,6 +360,9 @@ public sealed class PluginManager
         public string Name { get; init; } = "";
         public bool IsShown { get; init; }
         public bool IsBuiltin { get; init; }
+
+        /// <summary>岛仔 JS 插件：显示内容里打一个「JS」标签，和内置项的「内置」区分开。</summary>
+        public bool IsJsCompat { get; init; }
     }
 
     public IReadOnlyList<DisplayItem> DisplayItems => BuildDisplayItems(silent: false);
@@ -387,6 +394,25 @@ public sealed class PluginManager
             var list = new List<DisplayItem>(_order.Count + BuiltinWidgets.Default.Length);
             foreach (var key in _order)
             {
+                // 岛仔 JS 插件：它们不在插件表里（宿主内置运行器直接注册组件），
+                // 但既然进了 _order，就必须在「显示内容」里有一行可勾选 / 可排序。
+                if (JsCompatService.Instance.IsCompatKey(key))
+                {
+                    if (silent) continue;
+                    if (!JsCompatService.Instance.TryGetDisplay(key, out string compatName, out bool compatEnabled, out bool compatShown)) continue;
+                    // 和普通插件一致：总开关关掉的不出现在「显示内容」里（要重新启用去 JS 插件兼容页）。
+                    if (!compatEnabled) continue;
+                    list.Add(new DisplayItem
+                    {
+                        Key = key,
+                        Name = compatName,
+                        IsShown = compatShown,
+                        IsBuiltin = false,
+                        IsJsCompat = true
+                    });
+                    continue;
+                }
+
                 if (BuiltinWidgets.IsBuiltin(key))
                 {
                     // 静默模式只保留「消息通知」这一项系统内容（状态跟随通用设置的总开关），
@@ -594,6 +620,14 @@ public sealed class PluginManager
     {
         if (string.IsNullOrEmpty(key)) return;
 
+        // JS 插件：勾选直接落到兼容层自己的启用表（包也留着，只是不参与排布）
+        if (JsCompatService.Instance.IsCompatKey(key))
+        {
+            JsCompatService.Instance.SetDisplayByKey(key, shown);
+            RaiseChanged();
+            return;
+        }
+
         if (BuiltinWidgets.IsBuiltin(key))
         {
             if (string.Equals(key, BuiltinWidgets.Clock, StringComparison.OrdinalIgnoreCase))
@@ -635,6 +669,49 @@ public sealed class PluginManager
         //（撤勾选 → 气泡挂起；重新勾选 → 恢复），与静默页同一套逻辑。
         try { SilentMode.SyncLiveWindowGates(); }
         catch (Exception ex) { Logger.Error("[显示设置] 同步实况窗挂起状态失败", ex); }
+    }
+
+    /// <summary>
+    /// 把 JS 插件包登记进显示顺序：新增的追加到末尾，已经不在的摘掉。
+    /// 调用方是兼容层（扫描 / 导入 / 移除之后），宿主不需要知道 JS 包的生命周期。
+    /// </summary>
+    public void SyncJsCompatDisplayKeys(IReadOnlyList<string> keys)
+    {
+        bool changed = false;
+        lock (_lock)
+        {
+            // 兼容层可能比插件分批加载更早跑完（NotchWindow 里两个 Initialize 紧挨着）。
+            // 那时 _order 还是空的、保存的顺序全躺在 _rawOrder 里没迁移 —— 直接往空表里追加
+            // 再 SaveOrderList()，等于把注册表里那份完整顺序覆盖成「只有 JS 插件」。
+            // 所以先把保存的顺序迁进来，追加才发生在正确的位置上。
+            if (EnsureOrderLocked()) changed = true;
+
+            foreach (var key in keys)
+            {
+                if (string.IsNullOrEmpty(key) || ContainsOrder(key)) continue;
+                _order.Add(key);
+                changed = true;
+            }
+
+            for (int i = _order.Count - 1; i >= 0; i--)
+            {
+                string key = _order[i];
+                // 用前缀判，不要用 IsCompatKey：包已经被删掉的 key 在兼容层那边查不到，
+                // 用 IsCompatKey 会 continue 掉，顺序表里的死 key 永远清不掉。
+                if (!LooksLikeCompatKey(key)) continue;
+                if (keys.Any(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase))) continue;
+                // 这一次没扫到 ≠ 被删了（包正被复制 / 清单瞬时读失败）：兼容层还留着条目就不动它。
+                if (JsCompatService.Instance.IsCompatKey(key)
+                    || JsCompatService.Instance.HasRetiredKey(key)) continue;
+                _order.RemoveAt(i);
+                changed = true;
+            }
+        }
+
+        if (!changed) return;
+        SaveOrderList();
+        PushOrderToHost();
+        RaiseChanged();
     }
 
     public bool CanMoveDisplay(string key, int delta)
@@ -681,7 +758,7 @@ public sealed class PluginManager
     }
 
     private bool IsListedLocked(string key)
-        => BuiltinWidgets.IsBuiltin(key) || IsListedPluginLocked(key);
+        => BuiltinWidgets.IsBuiltin(key) || JsCompatService.Instance.IsCompatKey(key) || IsListedPluginLocked(key);
 
     private bool IsListedPluginLocked(string key)
     {
@@ -698,15 +775,30 @@ public sealed class PluginManager
 
     private void EnsureOrder()
     {
+        bool changed;
+        lock (_lock) changed = EnsureOrderLocked();
+        if (changed) SaveOrderList();
+    }
+
+    /// <summary>把 <c>_rawOrder</c>（注册表里保存的顺序）迁进 <c>_order</c>，补齐内置项与新插件。调用方必须已持 <c>_lock</c>。</summary>
+    private bool EnsureOrderLocked()
+    {
         bool changed = false;
-        lock (_lock)
+        if (!_orderMigrated)
         {
-            if (!_orderMigrated)
-            {
                 _orderMigrated = true;
                 foreach (var raw in _rawOrder)
                 {
                     if (Plugins.BuiltinWidgets.IsBuiltin(raw))
+                    {
+                        if (!ContainsOrder(raw)) { _order.Add(raw); changed = true; }
+                        continue;
+                    }
+
+                    // 岛仔 JS 插件的 Key（jscompat.<包 id>）不经过插件表，FindEntryByKeyOrId 永远返回 null。
+                    // 以前这里直接 continue → 每次启动都把它从保存的位置上摘掉，等兼容层扫完
+                    // 再由 SyncJsCompatDisplayKeys 追加到末尾 —— 用户看到的就是「JS 插件每次开机换位置」。
+                    if (LooksLikeCompatKey(raw))
                     {
                         if (!ContainsOrder(raw)) { _order.Add(raw); changed = true; }
                         continue;
@@ -738,9 +830,18 @@ public sealed class PluginManager
                 _order.Add(e.Key);
                 changed = true;
             }
-        }
-        if (changed) SaveOrderList();
+
+        return changed;
     }
+
+    /// <summary>
+    /// 只看前缀判断「这是个岛仔 JS 插件的显示 Key」。
+    ///
+    /// <para>不能用 <c>JsCompatService.IsCompatKey</c>：那个还要查兼容层当前扫到的包，
+    /// 而顺序迁移发生在兼容层初始化**之前**，那时它一个包都没扫到。</para>
+    /// </summary>
+    private static bool LooksLikeCompatKey(string? key)
+        => !string.IsNullOrEmpty(key) && key.StartsWith("jscompat.", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 更新安装前调用：把旧版在显示顺序里的位置按插件 Id 记下（旧 Key 马上会被 Remove 删掉，必须先记）。
@@ -817,6 +918,9 @@ public sealed class PluginManager
             {
                 if (Plugins.BuiltinWidgets.IsBuiltin(item)) { list.Add(item); continue; }
 
+                // JS 插件的 Key 就是它在宿主侧的 pluginId，直接进顺序表
+                if (JsCompatService.Instance.IsCompatKey(item)) { list.Add(item); continue; }
+
                 var e = FindEntryByKeyOrId(item);
                 if (e != null && !string.IsNullOrEmpty(e.Id))
                 {
@@ -871,9 +975,17 @@ public sealed class PluginManager
         try
         {
             string raw;
-            lock (_lock) raw = string.Join(";", _order);
+            lock (_lock)
+            {
+                // 顺序还没从注册表迁移进内存时（兼容层先跑完 / 启动早期就有人动顺序），
+                // 这时候的 _order 是个残缺表 —— 直接写回去就等于把用户保存的顺序清掉。
+                // 先补完迁移再写，宁可多写一次也不能覆盖成半成品。
+                if (!_orderMigrated) EnsureOrderLocked();
+                raw = string.Join(";", _order);
+            }
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegistryBase);
             key?.SetValue(OrderListValue, raw);
+            Logger.Info($"[PluginManager] 显示顺序已保存：{raw}");
         }
         catch (Exception ex)
         {

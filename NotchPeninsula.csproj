@@ -13,7 +13,7 @@
     <PublishSingleFile>true</PublishSingleFile>
 		<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
 
-	<Version>2.3.4</Version>
+	<Version>2.3.5</Version>
 	<!-- 工作站 GC + 并行回收：桌面小进程不该用服务器 GC（每核一套堆，纯浪费） -->
 	<ServerGarbageCollection>false</ServerGarbageCollection>
 	<ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
@@ -28,6 +28,15 @@
 	<ItemGroup>
 		<!-- 让 GC 主动收紧堆（越大越省内存，代价是回收更频繁）。5 = 官方建议的起步档 -->
 		<RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- tools\ 下是独立的调试工具（各自带 csproj），不能被主工程的 **\*.cs 通配吃进来，
+		     否则它们的 obj 生成物会和主工程撞 AssemblyInfo（CS0579）。 -->
+		<Compile Remove="tools\**" />
+		<None Remove="tools\**" />
+		<EmbeddedResource Remove="tools\**" />
+		<Page Remove="tools\**" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -90,6 +99,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<PackageReference Include="Jint" Version="4.18.2" />
 		<PackageReference Include="SkiaSharp" Version="2.88.8" />
 		<PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="2.88.8" />
 		<!-- 音频采集库 -->

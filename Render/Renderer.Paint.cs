@@ -1,6 +1,7 @@
 using SkiaSharp;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace NotchPeninsula
@@ -317,7 +318,7 @@ namespace NotchPeninsula
         /// 把一块底色降采样成 24×6 亮度网格（岛体 / 实况窗面板共用同一份采样与平滑）。
         /// 实体和液态玻璃按主题填色；Windows 10 亚克力按背板和涂层的混合亮度采样。
         /// </summary>
-        private static bool SampleToneGrid(SKImage? backdrop, SKRect dst, SKRect src,
+        private static unsafe bool SampleToneGrid(SKImage? backdrop, SKRect dst, SKRect src,
             float[] grid, float[] prev, ref bool primed, int material)
         {
             // primed 表示「上一帧已经有网格」；先取出来再清，否则下面的插值永远走不到。
@@ -361,15 +362,17 @@ namespace NotchPeninsula
             {
                 int py = (int)(src.Top + src.Height * (gy + 0.5f) / ToneGridY);
                 if (py < 0) py = 0; else if (py >= ph) py = ph - 1;
-                IntPtr row = basePtr + py * stride;
+                // 整行直接走指针：以前每格 3 次 Marshal.ReadByte，24×6 一帧就是 432 次托管调用
+                // （每次都要做边界检查 + 可能的 GC 句柄固定），实测比指针慢一个量级。
+                byte* row = (byte*)basePtr + (nint)py * stride;
                 for (int gx = 0; gx < ToneGridX; gx++)
                 {
                     int px = (int)(src.Left + src.Width * (gx + 0.5f) / ToneGridX);
                     if (px < 0) px = 0; else if (px >= pw) px = pw - 1;
-                    int i = px * 4;
-                    float b = Marshal.ReadByte(row, i + bOff);
-                    float g = Marshal.ReadByte(row, i + 1);
-                    float r = Marshal.ReadByte(row, i + rOff);
+                    byte* p = row + px * 4;
+                    float b = p[bOff];
+                    float g = p[1];
+                    float r = p[rOff];
                     float lum = (0.213f * r + 0.715f * g + 0.072f * b) * (1f / 255f);
 
                     lum = lum * (1f - coatAlpha) + coatLum * coatAlpha;
@@ -454,6 +457,58 @@ namespace NotchPeninsula
         }
 
         /// <summary>
+        /// 文字测量缓存。ToneText 每段文字每帧都要 MeasureText + FontMetrics，
+        /// 而岛内十几段文字的「内容 + 画笔 + 字号」在稳态下整帧都不变 —— 白测十几遍。
+        /// 按「文本引用 + 画笔引用 + 字号 + 字体引用」四元组命中，8 槽直接映射（不查表、零分配）。
+        /// 字体换了（Typeface 引用变了）自然失配，不会给出过期宽度。
+        /// </summary>
+        private const int ToneMeasureSlots = 8;
+
+        private static readonly string?[] _tmText = new string?[ToneMeasureSlots];
+        private static readonly SKPaint?[] _tmPaint = new SKPaint?[ToneMeasureSlots];
+        private static readonly SKTypeface?[] _tmFace = new SKTypeface?[ToneMeasureSlots];
+        private static readonly float[] _tmSize = new float[ToneMeasureSlots];
+        private static readonly float[] _tmWidth = new float[ToneMeasureSlots];
+        private static readonly float[] _tmAscent = new float[ToneMeasureSlots];
+        private static readonly float[] _tmDescent = new float[ToneMeasureSlots];
+
+        /// <summary>取（宽度, Ascent, Descent），命中缓存则不做任何 Skia 调用。</summary>
+        private static void MeasureToneText(string text, SKPaint paint, out float w, out float ascent, out float descent)
+        {
+            int slot = (RuntimeHelpers.GetHashCode(text) ^ RuntimeHelpers.GetHashCode(paint)) & (ToneMeasureSlots - 1);
+            SKTypeface? face = paint.Typeface;
+            if (ReferenceEquals(_tmText[slot], text) && ReferenceEquals(_tmPaint[slot], paint)
+                && ReferenceEquals(_tmFace[slot], face) && _tmSize[slot] == paint.TextSize)
+            {
+                w = _tmWidth[slot];
+                ascent = _tmAscent[slot];
+                descent = _tmDescent[slot];
+                return;
+            }
+
+            w = paint.MeasureText(text);
+            SKFontMetrics fm = paint.FontMetrics;
+            ascent = fm.Ascent;
+            descent = fm.Descent;
+
+            _tmText[slot] = text;
+            _tmPaint[slot] = paint;
+            _tmFace[slot] = face;
+            _tmSize[slot] = paint.TextSize;
+            _tmWidth[slot] = w;
+            _tmAscent[slot] = ascent;
+            _tmDescent[slot] = descent;
+        }
+
+        /// <summary>换字体 / 换字号档位时清空，避免同一画笔引用下读到旧字体的度量。</summary>
+        internal static void InvalidateToneMeasureCache()
+        {
+            Array.Clear(_tmText);
+            Array.Clear(_tmPaint);
+            Array.Clear(_tmFace);
+        }
+
+        /// <summary>
         /// 某个文字元素该用什么颜色：亮底黑字、暗底白字，逐个元素独立判定。
         /// 拿不到网格（实体/亚克力、背板为空）时回落到全局主题色。
         /// </summary>
@@ -468,16 +523,15 @@ namespace NotchPeninsula
             bool ready = _toneUsePanel ? _panelToneReady : _toneReady;
             if (!ready || string.IsNullOrEmpty(text)) return fallback.WithAlpha(alpha);
 
-            float w = paint.MeasureText(text);
+            MeasureToneText(text, paint, out float w, out float fmAscent, out float fmDescent);
             if (w <= 0f) return fallback.WithAlpha(alpha);
-            SKFontMetrics fm = paint.FontMetrics;
 
             // 只取字形实际高度的窄带（基线 -0.80×字号 ~ 基线 +0.20×字号），不要用完整
             // ascent/descent：11.5px 的「下载 / 上传」紧贴深色标题栏下沿，完整字体框会把
             // 上方那格深色一起平均进来，于是被误判成深底、这几个字一直不变色。
             float size = paint.TextSize;
-            float top = baseline + Math.Max(fm.Ascent, -size * 0.80f);
-            float bottom = baseline + Math.Min(fm.Descent, size * 0.20f);
+            float top = baseline + Math.Max(fmAscent, -size * 0.80f);
+            float bottom = baseline + Math.Min(fmDescent, size * 0.20f);
             var area = new SKRect(x, top, x + w, bottom);
 
             float t = ToneAt(area);
@@ -600,6 +654,7 @@ namespace NotchPeninsula
             _lastToastId = uint.MaxValue;     // Toast 分段缓存（下一帧强制重建）
             _lastMediaTitle = "";             // 媒体文本度量缓存
             _lastMediaArtist = "";            // 不动 _lastLyric，避免误触发歌词叠化动画
+            InvalidateToneMeasureCache();     // 换字体后文字度量全部作废
 
             _cachedToastSenderRuns.Clear();
             _cachedToastBodyRuns.Clear();

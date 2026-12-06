@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.IO.Compression;   // ZipFile.ExtractToDirectory：UseWPF 工程的隐式 using 里没有它
 using System.Text.Json;
 using SkiaSharp;
@@ -20,6 +20,11 @@ namespace NotchPeninsula
         private readonly List<string> _pluginDropZips = new();
 
         private bool _pluginDropHovering;
+
+        // 拖到「岛仔插件兼容」页的 zip：按岛仔插件导入（装进 plugins\js），不跳页签、不进插件中心
+        private bool _jsDropMode;
+
+        private bool _jsDropHovering;
 
         private Win32.IDropTarget? _pluginDropTarget;
 
@@ -84,6 +89,16 @@ namespace NotchPeninsula
             }
             if (_pluginDropDlls.Count == 0 && _pluginDropZips.Count == 0) return false;
 
+            // JS 兼容页：zip 落在这一页 = 「导入岛仔插件」，装进 plugins\js，不跳页签。
+            // 只有包根目录带 plugin.json 的才算岛仔包；普通原生插件包仍然走下面插件中心那套。
+            if (_selectedTab == 10 && _pluginDropZips.Count > 0 && _pluginDropDlls.Count == 0
+                && _jsConfirmRemoveId.Length == 0 && !JsConfigOpen
+                && _pluginDropZips.TrueForAll(NotchPeninsula.JsCompat.IslandPackage.LooksLikeIslandPackage))
+            {
+                _jsDropMode = true;
+                return UpdateJsDropHover(screenPt);
+            }
+
             // 任意页签拖入都自动跳到插件中心：拖 DLL 进来就是奔着导入去的，
             // 不然用户得先松手、再自己切页签。切页签的收尾跟点侧栏走同一套。
             if (_selectedTab != 6)
@@ -105,33 +120,91 @@ namespace NotchPeninsula
         internal bool HandlePluginDragOver(Win32.POINT screenPt)
         {
             if (_pluginDropDlls.Count == 0 && _pluginDropZips.Count == 0) return false;
-            return UpdatePluginDropHover(screenPt);
+            return _jsDropMode ? UpdateJsDropHover(screenPt) : UpdatePluginDropHover(screenPt);
         }
 
         internal void HandlePluginDragLeave()
         {
             _pluginDropDlls.Clear();
             _pluginDropZips.Clear();
+            _jsDropMode = false;
             SetPluginDropHovering(false);
+            SetJsDropHovering(false);
         }
 
         internal bool HandlePluginDrop(Win32.POINT screenPt)
         {
-            //    也会因为「这一轮从没被接受过」而白扔。
-            bool accepted = (_pluginDropDlls.Count > 0 || _pluginDropZips.Count > 0)
-                            && UpdatePluginDropHover(screenPt);
+            bool jsMode = _jsDropMode;
+            bool accepted = jsMode
+                ? _pluginDropZips.Count > 0 && UpdateJsDropHover(screenPt)
+                : (_pluginDropDlls.Count > 0 || _pluginDropZips.Count > 0) && UpdatePluginDropHover(screenPt);
 
             var dlls = _pluginDropDlls.ToList();
             var zips = _pluginDropZips.ToList();
             _pluginDropDlls.Clear();
             _pluginDropZips.Clear();
+            _jsDropMode = false;
             SetPluginDropHovering(false);   // 松手即收官：高亮立刻开始淡出，不必等下一次状态轮询
+            SetJsDropHovering(false);
 
             if (!accepted) return false;
+
+            if (jsMode) { ImportJsCompatZips(zips); return true; }
 
             if (dlls.Count > 0) ImportPluginDlls(dlls);
             if (zips.Count > 0) ImportPluginZips(zips);
             return true;
+        }
+
+        // ---- 拖到 JS 兼容页：导入岛仔插件 ----
+
+        private bool UpdateJsDropHover(Win32.POINT screenPt)
+        {
+            bool hover = false;
+            if (_selectedTab == 10 && TryScreenToClientDips(screenPt, out float x, out float y))
+                hover = GetPluginDropZone().Contains(x, y);
+
+            SetJsDropHovering(hover);
+            return hover;
+        }
+
+        private void SetJsDropHovering(bool hover)
+        {
+            if (_jsDropHovering == hover) return;
+            _jsDropHovering = hover;
+            Render();
+        }
+
+        /// <summary>把拖进来的包逐个导入岛仔插件目录（走 <see cref="NotchPeninsula.JsCompat.JsCompatService.Import"/>）。</summary>
+        private void ImportJsCompatZips(List<string> zips)
+        {
+            try
+            {
+                int okCount = 0;
+                string lastMsg = "";
+                foreach (string path in zips)
+                {
+                    var (ok, msg) = NotchPeninsula.JsCompat.JsCompatService.Instance.Import(path);
+                    lastMsg = msg;
+                    if (ok) okCount++;
+                    Logger.Info($"[JsCompat] 拖入导入 {Path.GetFileName(path)}：{(ok ? "成功" : "失败")} — {msg}");
+                }
+
+                bool allOk = okCount == zips.Count;
+                SetJsCompatHint(allOk
+                    ? $"已导入 {zips.Count} 个岛仔插件"
+                    : (lastMsg.Length > 0 ? lastMsg : "导入失败"), !allOk);
+
+                // 拖进来没成功要立刻说清原因，只留一行红字太容易被当成"没反应"
+                if (!allOk)
+                    ShowJsError("导入失败",
+                        (lastMsg.Length > 0 ? lastMsg : "这个包没能装进来") + $"\n成功 {okCount} / {zips.Count}");
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("[JsCompat] 拖入导入异常", ex);
+                SetJsCompatHint("导入失败：" + ex.Message, true);
+            }
         }
 
         // 悬停判定与动画

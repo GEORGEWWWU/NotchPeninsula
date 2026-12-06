@@ -171,11 +171,13 @@ public sealed class PluginHost
 
     public void RegisterWidget(IWidget widget)
     {
+        ReplaceDuplicateWidget(widget);
         lock (_lock) { _widgets.Add(widget); _widgetsVersion++; }
     }
 
     public void RegisterWidget(string pluginId, IWidget widget)
     {
+        ReplaceDuplicateWidget(widget);
         lock (_lock)
         {
             _widgets.Add(widget);
@@ -186,6 +188,78 @@ public sealed class PluginHost
         // 别持着宿主锁进插件代码。
         try { widget.OnActivate(CreateScopedHost(pluginId)); }
         catch (Exception ex) { Logger.Error($"[PluginHost] 组件 OnActivate 异常: {widget.Id}", ex); }
+    }
+
+    /// <summary>
+    /// 同 Id 的旧实例先摘掉。
+    ///
+    /// <para>必须做：宿主按 <c>Id</c> 找组件（<c>FirstOrDefault</c>），重复登记时**旧实例排在前面**，
+    /// 右键 / 详情页请求会被它整个吞掉 —— 插件在 <c>OnRightClick</c> 里发现自己的条目已失效就
+    /// 直接 return，而宿主看到「插件声明了 AcceptsRightClick 且回调成功」就不再往下走，
+    /// 表现就是**右键完全没反应、详情页永远展不开**。JS 兼容层的「删除 → 重新导入」正好会
+    /// 产生这种重复（旧条目退休后宿主没有反注册 API，新条目又登记了一遍）。</para>
+    /// </summary>
+    private void ReplaceDuplicateWidget(IWidget widget)
+    {
+        IWidget? dup = null;
+        lock (_lock)
+        {
+            foreach (var w in _widgets)
+            {
+                if (ReferenceEquals(w, widget)) continue;
+                if (string.Equals(w.Id, widget.Id, StringComparison.OrdinalIgnoreCase)) { dup = w; break; }
+            }
+        }
+        if (dup == null) return;
+
+        Logger.Warn($"[PluginHost] 组件 Id 重复（{widget.Id}），旧实例已被替换");
+        // 传 dup.Id 而不是 widget.Id：两边大小写不敏感相等，行为完全一样，
+        // 但这里要表达的是「摘掉刚找到的那个旧实例」，写 dup 读起来不用回头去比对参数。
+        UnregisterWidget(dup.Id);
+    }
+
+    /// <summary>
+    /// 摘掉一个组件（宿主内部用）。JS 兼容层在包被删除 / 退休时调它，
+    /// 否则退休的组件会一直占着同一个 Id 变成「僵尸」，把后来重新导入的同名插件的右键吞掉。
+    /// </summary>
+    internal bool UnregisterWidget(string widgetId)
+    {
+        if (string.IsNullOrEmpty(widgetId)) return false;
+
+        List<IWidget>? removed = null;
+        bool detailInvalidated = false;
+        lock (_lock)
+        {
+            for (int i = _widgets.Count - 1; i >= 0; i--)
+            {
+                if (!string.Equals(_widgets[i].Id, widgetId, StringComparison.OrdinalIgnoreCase)) continue;
+                (removed ??= new List<IWidget>(1)).Add(_widgets[i]);
+                _widgets.RemoveAt(i);
+            }
+            if (removed == null) return false;
+
+            _widgetPluginMap.Remove(widgetId);
+            if (string.Equals(_activeDetailWidgetId, widgetId, StringComparison.OrdinalIgnoreCase))
+            {
+                _activeDetailWidgetId = null;
+                _activeDetailPage = null;
+                detailInvalidated = true;
+            }
+            _widgetsVersion++;
+        }
+
+        // 渲染线程此后一帧都画不到这些组件，回调怎么释放都安全。
+        try { Renderer.InvalidatePluginSnapshot(); }
+        catch (Exception ex) { Logger.Error("[PluginHost] 失效插件渲染快照失败", ex); }
+
+        foreach (var w in removed)
+        {
+            try { w.OnDeactivate(); }
+            catch (Exception ex) { Logger.Error($"[PluginHost] 组件 OnDeactivate 异常: {w.Id}", ex); }
+        }
+
+        if (detailInvalidated) DetailPageChanged?.Invoke();
+        return true;
     }
 
     public string? GetWidgetPluginId(string widgetId)

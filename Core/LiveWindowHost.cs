@@ -255,6 +255,15 @@ public static class LiveWindowHost
 
     private static readonly object _lock = new();
     private static readonly List<Entry> _entries = new(4);
+
+    // Tick 用的三个跨帧复用缓冲。Tick 只在渲染线程被调（唯一调用点 Renderer.Draw，
+    // 且那里持着 _renderLock），所以不需要每帧重新分配 —— 以前每帧 new 3 个 List
+    // （layoutOrder 还带一次内部数组分配），144fps 下就是每秒 400+ 次无谓分配，全是 Gen0 垃圾。
+    // 帧首 Clear：容量留着，不重新申请。deferred / resume 在锁外遍历（发延迟通知），
+    // 也不存在重入 Tick 的路径。
+    private static readonly List<ILiveWindow> _deferredBuf = new(2);
+    private static readonly List<ILiveWindow> _resumeBuf = new(2);
+    private static readonly List<Entry> _layoutOrderBuf = new(4);
     // 记录已调用实况窗且仍加载的插件。即使登记因开关被拒绝，也要保留重新启用的入口。
     private static readonly HashSet<string> _liveWindowPluginOwners = new(StringComparer.OrdinalIgnoreCase);
     private static volatile bool _usesLiveWindows;
@@ -1230,9 +1239,13 @@ public static class LiveWindowHost
         // 岛可见性跳变沿（双向）：气泡组**平滑**移动到新锚点（贴岛缘 ⇄ 居中），不瞬移（用户定稿）。
         // 指数跟随 τ=0.1s（≈0.3s 归位，全站位移统一这个节奏），长距离也是温和滑过去。
 
-        var deferredList = new List<ILiveWindow>(2);
-        var resumeList = new List<ILiveWindow>(2);
-        var layoutOrder = new List<Entry>(_entries.Count);
+        // Tick 只在渲染线程被调（唯一调用点 Renderer.Draw，且那里持着 _renderLock），
+        // 所以这三个缓冲可以跨帧复用（见 _deferredBuf / _resumeBuf / _layoutOrderBuf 的说明）。
+        var deferredList = _deferredBuf;
+        var resumeList = _resumeBuf;
+        var layoutOrder = _layoutOrderBuf;
+        deferredList.Clear();
+        resumeList.Clear();
         lock (_lock)
         {
             _lastIslandLeft = islandLeft;

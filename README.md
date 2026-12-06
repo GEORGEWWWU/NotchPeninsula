@@ -318,3 +318,9 @@ dotnet publish -c Release -r win-x64 --self-contained false
 
 - 仅支持 Windows 10 / 11（依赖 Windows 通知管理 API），不支持 macOS / Linux。
 - 无音频输出设备、或其他软件启用 WASAPI 独占模式时，频谱可能空白或静止。
+
+## 岛仔插件兼容功能声明
+
+本灵动岛内置岛仔插件兼容层，对接的源项目为 **[岛仔（Daozai）](https://github.com/Renly1994/xiaotang-daozai)** —— 一款用 Rust 构建的 Windows 桌面灵动岛，具体插件仓库为 **[岛仔插件仓库](https://github.com/Renly1994/xiaotang-daozai-plugins)**，原创代码采用 MIT License授权，感兴趣的话可以去仓库看看。
+
+NPS 对岛仔插件的兼容为**第三方独立互操作实现**，仅依据其公开的插件约定与 SDK 文档（仓库内 `docs/plugins/sdk-v1-design.md` 等）实现，不反编译、不修改、不干扰岛仔本体，不复制其核心代码。MIT 许可声明按原项目保留，品牌标识各归其权利人（MIT 不授予服务商标使用权）。本兼容实现与岛仔官方无关，不代表任何官方合作或认证。本兼容层按“现状”提供，不构成法律意见。
