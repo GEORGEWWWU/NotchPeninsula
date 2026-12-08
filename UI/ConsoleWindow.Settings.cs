@@ -56,19 +56,17 @@ namespace NotchPeninsula
             _selectedToastModeIndex = modeIndex;
         }
 
-        private static bool GlassParameterAvailable(int index) => (uint)index < GlassMaterial.Keys.Length;
+        private static bool GlassParameterAvailable(int index) => (uint)index < IslandGlassParams.Count;
 
         private static void ApplyGlassLevel(int index, int level)
         {
             if (!GlassParameterAvailable(index)) return;
-            GlassMaterial.SetLevel(index, level);
-            Program.SaveSetting(GlassMaterial.Keys[index], GlassMaterial.GetLevel(index));
+            IslandGlassParams.Apply(index, level, static (k, v) => Program.SaveSetting(k, v));
         }
 
         private static void ResetGlassDefaults()
         {
-            for (int i = 0; i < GlassMaterial.Keys.Length; i++)
-                ApplyGlassLevel(i, GlassMaterial.DefaultLevel(i));
+            IslandGlassParams.ResetDefaults(static (k, v) => Program.SaveSetting(k, v));
         }
 
         private static readonly string[] PassthroughLabels = ["可交互", "完全穿透"];
@@ -125,16 +123,20 @@ namespace NotchPeninsula
                 && new SKRect(right - 42f, centerY - TOGGLE_TRACK_H / 2f, right, centerY + TOGGLE_TRACK_H / 2f).Contains(x, y);
         }
         private const float OPACITY_CARD_H = 48f;
-        private static bool ShowOpacityCard => !Renderer.IslandLiquidGlass && !Renderer.IslandPluginBackground;
+        private static bool ShowOpacityCard => !Renderer.IslandGlassFamily && !Renderer.IslandPluginBackground;
         private const float GLASS_CARD_Y = SIZE_CARD_Y + 150f + CARD_GAP;
 
         private const float PERSONALIZE_DD_W = 110f;
+        private const float PERSONALIZE_DD_MAX_W = 170f;
         private const float PERSONALIZE_DD_H = 28f;
         private const float MAT_TITLE_DY = 76f;
         private const float MAT_SUB_DY = 96f;
 
         private static readonly string[] ThemeLabels = ["黑", "白", "系统"];
-        private static readonly string[] MaterialLabels = ["实体", "亚克力", "液态玻璃", "插件背景"];
+        private static readonly string[] MaterialLabels = ["实体", "亚克力", "液态玻璃", "液态玻璃重制版", "插件背景"];
+        // 下拉只调整显示顺序：重制版（内部材质号 4）排在插件背景（3）上面。
+        // 内部号保持不变——持久化设置和全部材质判断都按内部号走，动号会破坏已保存的配置。
+        private static readonly int[] MaterialOrder = [0, 1, 2, 4, 3];
         private static readonly string[] RhythmColorLabels = ["专辑取色", "白色", "黑色", "粉色"];
         private static readonly string[] OpacityLabels = ["0%", "25%", "50%", "75%", "100%"];
         private static readonly string[] ImmersiveOpacityLabels =
@@ -145,6 +147,19 @@ namespace NotchPeninsula
         private DropdownKind _personalizeDropdownHovered;
         private int _hoveredPersonalizeOption = -1;
         private int _draggedGlassParam = -1;
+
+        /// <summary>
+        /// 下拉框宽度：默认固定 110；背景材质跟随当前选项文字宽度（「液态玻璃重制版」较长，
+        /// 固定宽会截断成「液态玻璃...」）。右缘对齐不变，向左伸展，展开列表与命中检测共用同一宽度。
+        /// </summary>
+        private float PersonalizeDropdownWidth(DropdownKind kind)
+        {
+            if (kind != DropdownKind.Material) return PERSONALIZE_DD_W;
+            var (options, selected) = PersonalizeDropdownOptions(kind);
+            string text = selected >= 0 && selected < options.Length ? options[selected] : "";
+            float w = DROPDOWN_TEXT_PAD_L + DROPDOWN_CHEVRON_AREA + _uiTextPaint.MeasureText(text) + 8f;
+            return Math.Clamp(w, PERSONALIZE_DD_W, PERSONALIZE_DD_MAX_W);
+        }
 
         private SKRect PersonalizeDropdownBox(DropdownKind kind)
         {
@@ -157,13 +172,14 @@ namespace NotchPeninsula
                 DropdownKind.RhythmColor => RHYTHM_ROW_Y + ROW_ANCHOR_Y - PERSONALIZE_DD_H / 2f,
                 _ => OPACITY_CARD_Y + (OPACITY_CARD_H - PERSONALIZE_DD_H) / 2f
             }) - _personalizeScroll;
-            return new SKRect(right - PERSONALIZE_DD_W, y, right, y + PERSONALIZE_DD_H);
+            float w = PersonalizeDropdownWidth(kind);
+            return new SKRect(right - w, y, right, y + PERSONALIZE_DD_H);
         }
 
         private static (string[] Options, int Selected) PersonalizeDropdownOptions(DropdownKind kind) => kind switch
         {
             DropdownKind.Theme => (ThemeLabels, Renderer.ThemeMode),
-            DropdownKind.Material => (MaterialLabels, Renderer.IslandMaterialIndex),
+            DropdownKind.Material => (MaterialLabels, Array.IndexOf(MaterialOrder, Renderer.IslandMaterialIndex)),
             DropdownKind.RhythmColor => (RhythmColorLabels, (int)Renderer.MediaRhythmColor),
             DropdownKind.SpectrumColor => (SpectrumColorLabels, (int)Renderer.SpectrumColorMode),
             _ => Renderer.MediaBackgroundNeedsAcrylic
@@ -208,8 +224,9 @@ namespace NotchPeninsula
 
         private int HitGlassTrack(int x, int y)
         {
-            if (!Renderer.IslandLiquidGlass || y < TITLE_BAR_HEIGHT || y >= ContentBottom) return -1;
-            for (int i = 0; i < GlassMaterial.Keys.Length; i++)
+            if ((!Renderer.IslandLiquidGlass && !Renderer.IslandLiquidRust)
+                || y < TITLE_BAR_HEIGHT || y >= ContentBottom) return -1;
+            for (int i = 0; i < IslandGlassParams.Count; i++)
             {
                 var hit = GlassTrackBounds(i);
                 hit.Inflate(GLASS_TRACK_HIT_PAD, 0f);
@@ -221,7 +238,7 @@ namespace NotchPeninsula
         private int GlassLevelAt(int index, int x)
         {
             var track = GlassTrackBounds(index);
-            int maxLevel = GlassMaterial.MaxLevel;
+            int maxLevel = IslandGlassParams.MaxLevel;
             float progress = Math.Clamp((x - track.Left) / track.Width, 0f, 1f);
             return (int)MathF.Round(progress * maxLevel);
         }
@@ -232,7 +249,7 @@ namespace NotchPeninsula
         // 「恢复默认参数」上移到卡片右上角、和说明文字同一行：
         // 原来压在最后一行滑轨下面，既多占一条卡高，又容易在拖完最后一根滑轨时顺手点到。
         private const float GLASS_RESET_TOP_Y = 8f;
-        private int GlassRowCount => (GlassMaterial.Keys.Length + GlassColumnCount - 1) / GlassColumnCount;
+        private int GlassRowCount => (IslandGlassParams.Count + GlassColumnCount - 1) / GlassColumnCount;
         private static float GlassResetTopY => GLASS_RESET_TOP_Y;
         private float GlassCardH => GLASS_ROW0_Y + GlassRowCount * GLASS_ROW_H + 12f;
 

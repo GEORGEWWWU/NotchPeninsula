@@ -44,6 +44,7 @@ public static class LiveWindowRenderer
 
     // 实况窗展开面板的液态玻璃合成缓存（跟随全局背板版本与个性化液态玻璃设置版本失效）。
     private static SKBitmap? _panelGlass;
+    private static long _panelFallbackLogMs;
     private static int _panelGlassBackdropVer = -1;
     private static int _panelGlassSettingsVer = -1;
     private static SKRect _panelGlassRect;
@@ -568,14 +569,18 @@ public static class LiveWindowRenderer
 
     private static void DrawPanelMaterial(SKCanvas canvas, SKRect rect, float radius, float alpha, bool lightBubble)
     {
-        if (Renderer.IslandLiquidGlass)
+        if (Renderer.IslandGlassFamily)
         {
             int depth = canvas.SaveCount;
             canvas.Save();
             try
             {
                 canvas.ClipPath(_clipPath, SKClipOperation.Intersect, true);
-                if (TryComposePanelGlass(rect, radius, out var refracted) && refracted != null)
+                SKBitmap? refracted = null;
+                bool composed = Renderer.IslandLiquidRust
+                    ? TryComposePanelRustGlass(rect, radius, out refracted)
+                    : TryComposePanelGlass(rect, radius, out refracted);
+                if (composed && refracted != null)
                 {
                     _panelImagePaint.Color = SKColors.White.WithAlpha(AlphaByte(alpha));
                     canvas.DrawBitmap(refracted, rect, _panelImagePaint);
@@ -584,6 +589,14 @@ public static class LiveWindowRenderer
                 }
                 else
                 {
+                    // 合成未就绪（打开面板的第一帧常见）：画原始背板 + 半透明涂层兜底，
+                    // 绝不走面板末尾的 DarkBubbleColor 纯色——那会闪出一层黑。
+                    long fbMs = Environment.TickCount64;
+                    if (fbMs - _panelFallbackLogMs >= 400)
+                    {
+                        _panelFallbackLogMs = fbMs;
+                        Logger.Info($"[实况窗] 面板玻璃退兜底 rect=({rect.Left:F0},{rect.Top:F0},{rect.Right:F0},{rect.Bottom:F0}) r={radius:F0} rust={Renderer.IslandLiquidRust} 原因={(Renderer.IslandLiquidRust ? LiquidRustRenderer.DebugState : "legacy")}");
+                    }
                     bool drawn = DrawGlassBackdrop(canvas, rect, rect, alpha);
                     GlassMaterial.DrawCoating(canvas, _clipPath, lightBubble, alpha, drawn);
                 }
@@ -667,6 +680,25 @@ public static class LiveWindowRenderer
     }
 
     /// <summary>
+    /// 重制版（Rust）面板玻璃：与岛体同一 D3D12 合成器。缓存收敛在 LiquidRustRenderer.Compose 内部
+    /// （version + 几何键），这里不再单独缓存。
+    /// </summary>
+    private static bool TryComposePanelRustGlass(SKRect rect, float radius, out SKBitmap? result)
+    {
+        result = null;
+        if (Renderer.AcrylicBackdrop is not { } backdrop
+            || !Renderer.TryCanvasToBackdrop(rect, out SKRect src))
+        {
+            return false;
+        }
+
+        float r = Math.Clamp(radius, 1f, MathF.Min(rect.Width, rect.Height) * 0.5f);
+        result = LiquidRustRenderer.Compose(backdrop, GlassMaterial.BackdropVersion, src,
+            rect.Width, rect.Height, r, r, 0f);
+        return result != null;
+    }
+
+    /// <summary>
     /// 面板 / 气泡的玻璃背景：优先用「面板展开前的桌面快照」（面板区域在实时背板里是被抹掉的），
     /// 并按用户在设置里选的「模糊」档位做一次高斯模糊 —— 这样液态玻璃的参数才真正接管这块。
     /// </summary>
@@ -704,6 +736,22 @@ public static class LiveWindowRenderer
             return false;
 
         _panelImagePaint.Color = SKColors.White.WithAlpha(AlphaByte(alpha));
+
+        // src 越界夹取：背板图像在窗口长高时滞后（详情页展开瞬间 img 只有 64px 高，src 却要 126+），
+        // 出界采样会发黑。把 src 夹回位图范围并按同一比例收缩 drawRect，出界的板面留给涂层兜底。
+        {
+            float imgL = 0f, imgT = 0f, imgR = img.Width, imgB = img.Height;
+            float cL2 = MathF.Max(src.Left, imgL), cT2 = MathF.Max(src.Top, imgT);
+            float cR2 = MathF.Min(src.Right, imgR), cB2 = MathF.Min(src.Bottom, imgB);
+            if (cR2 - cL2 < 1f || cB2 - cT2 < 1f) return false;
+            float sw = src.Width, sh = src.Height;
+            float dL = drawRect.Left + (cL2 - src.Left) / sw * drawRect.Width;
+            float dR = drawRect.Right - (src.Right - cR2) / sw * drawRect.Width;
+            float dT = drawRect.Top + (cT2 - src.Top) / sh * drawRect.Height;
+            float dB = drawRect.Bottom - (src.Bottom - cB2) / sh * drawRect.Height;
+            src = new SKRect(cL2, cT2, cR2, cB2);
+            drawRect = new SKRect(dL, dT, dR, dB);
+        }
 
         // 模糊：跟岛体同一口径（半径表 0/2/4/6/10 → sigma = r / 2.7）。
         float sigma = LiquidGlass.BlurSigma;

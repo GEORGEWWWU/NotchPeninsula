@@ -871,9 +871,9 @@ namespace NotchPeninsula
                     shape.AddRoundRect(new SKRect(cx - 25, cy - 10, cx + 25, cy + 10), 10, 10);
                 }
 
-                // 预览里的岛体跟着当前背景材质走：选了液态玻璃就画成玻璃（真机上岛就是一块玻璃），
+                // 预览里的岛体跟着当前背景材质走：选了玻璃系材质就画成玻璃（真机上岛就是一块玻璃），
                 // 实体 / 亚克力仍画纯色剪影 —— 这张卡是形态示意，材质信息不能在预览里丢。
-                if (Renderer.IslandLiquidGlass)
+                if (Renderer.IslandGlassFamily)
                 {
                     DrawLiquidGlassPreview(canvas, shape);
                 }
@@ -1667,12 +1667,12 @@ namespace NotchPeninsula
             // 「副标题」专指主标题下面这一行，统一灰色；它不属于状态说明。
             // 液态玻璃下主题恒为自动：控件置灰，副标题把「为什么不能选」说清楚，
             // 否则用户只会看到一组点不动的按钮。
-            canvas.DrawText(Renderer.IslandLiquidGlass
+            canvas.DrawText(Renderer.IslandGlassFamily
                     ? "自动跟随玻璃背景亮度 · 不可手动修改"
                     : "可固定黑白或跟随系统主题",
                 CONTENT_TEXT_X, themeY + 46, _subTextPaint);
 
-            DrawPersonalizeDropdown(canvas, DropdownKind.Theme, enabled: !Renderer.IslandLiquidGlass);
+            DrawPersonalizeDropdown(canvas, DropdownKind.Theme, enabled: !Renderer.IslandGlassFamily);
 
             // 第二行：背景材质（独立选项，与主题配色互不影响）
             canvas.DrawText("背景材质", CONTENT_TEXT_X, themeY + MAT_TITLE_DY, _uiTextPaint);
@@ -1700,20 +1700,22 @@ namespace NotchPeninsula
             }
             DrawMultiCard(SIZE_CARD_Y, ["全局折叠态高度", "底部圆角", "消息通知弹出高度", "视觉比例"], [3, 7, 5, 6]);
 
-            if (Renderer.IslandLiquidGlass)
+            if (Renderer.IslandLiquidGlass || Renderer.IslandLiquidRust)
             {
                 float gY = TITLE_BAR_HEIGHT + GLASS_CARD_Y + page;
                 var gRect = new SKRect(RightColumnLeft, gY, WIDTH - CONTENT_RM, gY + GlassCardH);
                 DrawSettingsCard(canvas, gRect);
 
-                string glassHint = "桌面抓屏背板 · 可调模糊与折射";
+                string glassHint = Renderer.IslandLiquidRust
+                    ? "GPU 液态玻璃 · 原版 Rust 材质参数"
+                    : "桌面抓屏背板 · 可调模糊与折射";
                 canvas.DrawText(glassHint, RightColumnText, gY + 26f, _subTextPaint);
 
                 float rY = gY + GlassResetTopY;
                 DrawSettingsButton(canvas, new SKRect(GLASS_RESET_X, rY, GLASS_RESET_X + GLASS_RESET_W, rY + GLASS_RESET_H),
                     "恢复默认参数", _hoveredGlassReset);
 
-                for (int index = 0; index < GlassMaterial.Keys.Length; index++)
+                for (int index = 0; index < IslandGlassParams.Count; index++)
                     DrawGlassSlider(canvas, index);
             }
 
@@ -1741,13 +1743,13 @@ namespace NotchPeninsula
         private void DrawGlassSlider(SKCanvas canvas, int index)
         {
             var track = GlassTrackBounds(index);
-            int level = GlassMaterial.GetLevel(index);
-            float step = track.Width / GlassMaterial.MaxLevel;
+            int level = IslandGlassParams.GetLevel(index);
+            float step = track.Width / IslandGlassParams.MaxLevel;
             bool hovered = _hoveredGlassParamIndex == index || _draggedGlassParam == index;
             float railY = track.MidY;
             float textY = railY + 4.5f;
 
-            canvas.DrawText(GlassMaterial.Labels[index], track.Left - GLASS_LABEL_W, textY, _uiTextPaint);
+            canvas.DrawText(IslandGlassParams.Labels[index], track.Left - GLASS_LABEL_W, textY, _uiTextPaint);
             DrawSliderTrack(canvas, track.Left, track.Right, railY, track.Left + step * level, hovered);
             if (hovered && _hoveredGlassParamLevel >= 0 && _hoveredGlassParamLevel != level)
             {
@@ -1755,12 +1757,7 @@ namespace NotchPeninsula
                 canvas.DrawCircle(track.Left + step * _hoveredGlassParamLevel, railY, 4.5f, _dynamicFillPaint);
             }
 
-            string[] values = index switch
-            {
-                GlassMaterial.Blur or GlassMaterial.Refraction => GlassMaterial.BlurLabels,
-                GlassMaterial.CaptureRate => GlassRefreshLabels,
-                _ => GlassMaterial.Levels
-            };
+            string[] values = IslandGlassParams.ValueLabels(index, GlassRefreshLabels);
             string value = values[level];
             float valueX = track.Right + GLASS_VALUE_W - _uiTextPaint.MeasureText(value);
             canvas.DrawText(value, valueX, textY, _uiTextPaint);

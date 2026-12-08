@@ -1767,7 +1767,13 @@ public static class LiveWindowHost
             h = bubbleBottom + 10f + _panel.Height + 12f;
         }
         _requiredWindowHeight = h;
+        // 记住最近一次面板完全展开需要的高度（关闭后保留）：悬停在气泡上（点击前）就按这个
+        // 高度预抓屏，让详情页展开的第一帧就有玻璃可采样 —— 340ms 的展开动画追不上补抓。
+        if (h > 0f) CachedPanelRequiredHeight = h;
     }
+
+    /// <summary>最近一次面板完全展开需要的窗口高度（面板关闭后保留，供悬停预抓屏用）。</summary>
+    public static float CachedPanelRequiredHeight { get; private set; }
 
     private static int AttachedCountLocked()
     {

@@ -253,15 +253,24 @@ namespace NotchPeninsula
             try { sb.AppendLine($"应用内缩放: {Renderer.GLOBAL_DPI:F2}"); } catch { }
             try
             {
-                string material = Renderer.IslandMaterialIndex switch { 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
+                string material = Renderer.IslandMaterialIndex switch { 4 => "液态玻璃重制版", 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
                 sb.AppendLine($"主题模式: {Renderer.ThemeMode}，背景材质: {material}");
                 sb.AppendLine($"岛体目标帧率: {NotchWindow.IslandRefreshRateHz} FPS（跟随目标显示器）");
-                if (Renderer.IslandLiquidGlass)
+                if (Renderer.IslandGlassFamily)
                 {
                     sb.AppendLine($"玻璃背板: {(GlassMaterial.BackdropReady ? (IslandBackdrop.UsingDxgi ? "DXGI" : "GDI") : "等待抓屏／半透明色调")}");
                     sb.AppendLine(IslandBackdrop.DebugState);
-                    for (int i = 0; i < GlassMaterial.Keys.Length; i++)
-                        sb.AppendLine($"  {GlassMaterial.Labels[i]}={GlassMaterial.GetLevel(i)}/{GlassMaterial.MaxLevel}");
+                    if (Renderer.IslandLiquidRust)
+                    {
+                        sb.AppendLine($"Rust D3D12: {LiquidRustRenderer.DebugState}");
+                        for (int i = 0; i < LiquidRustMaterial.Keys.Length; i++)
+                            sb.AppendLine($"  {LiquidRustMaterial.Labels[i]}={LiquidRustMaterial.GetLevel(i)}/{LiquidRustMaterial.MaxLevel}");
+                    }
+                    else
+                    {
+                        for (int i = 0; i < GlassMaterial.Keys.Length; i++)
+                            sb.AppendLine($"  {GlassMaterial.Labels[i]}={GlassMaterial.GetLevel(i)}/{GlassMaterial.MaxLevel}");
+                    }
                 }
                 else if (Renderer.IslandAcrylic && !NativeAcrylic.IsSupported)
                 {

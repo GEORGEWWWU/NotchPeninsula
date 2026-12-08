@@ -1203,7 +1203,7 @@ namespace NotchPeninsula
             else if (_selectedTab == 5)
             {
                 if (y < TITLE_BAR_HEIGHT || y >= ContentBottom) return DropdownKind.None;
-                if (!Renderer.IslandLiquidGlass && PersonalizeDropdownBox(DropdownKind.Theme).Contains(x, y))
+                if (!Renderer.IslandGlassFamily && PersonalizeDropdownBox(DropdownKind.Theme).Contains(x, y))
                     return DropdownKind.Theme;
                 if (!Renderer.MediaBackgroundNeedsAcrylic && PersonalizeDropdownBox(DropdownKind.Material).Contains(x, y))
                     return DropdownKind.Material;

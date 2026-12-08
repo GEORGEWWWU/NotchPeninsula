@@ -537,9 +537,9 @@ namespace NotchPeninsula
                     break;
 
                 case ACT_THEME:
-                    // 液态玻璃下主题恒为自动（Renderer 也会钳制），这里干脆不让选，
+                    // 玻璃系材质下主题恒为自动（Renderer 也会钳制），这里干脆不让选，
                     // 免得用户点完「黑」发现岛还是跟着玻璃背景走。
-                    if (Renderer.IslandLiquidGlass) break;
+                    if (Renderer.IslandGlassFamily) break;
                     _theme = val;
                     Renderer.ThemeMode = _theme;          // setter 内部会失效系统主题缓存
                     Program.SaveSetting("ThemeMode", _theme);
@@ -558,6 +558,7 @@ namespace NotchPeninsula
                     Program.SaveSetting("IslandAcrylic", Renderer.IslandAcrylic ? 1 : 0);
                     Program.SaveSetting("IslandLiquidGlass", Renderer.IslandLiquidGlass ? 1 : 0);
                     Program.SaveSetting("IslandPluginBackground", Renderer.IslandPluginBackground ? 1 : 0);
+                    Program.SaveSetting("IslandMaterialIndex", Renderer.IslandMaterialIndex);
                     break;
 
                 case ACT_MONITOR:
