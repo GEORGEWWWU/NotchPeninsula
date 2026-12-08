@@ -120,8 +120,14 @@ namespace NotchPeninsula
             // 先在这里重算一次，否则会把旧显示器的坐标喂给抓屏线程。
             if (NeedsMonitorRefresh()) UpdateMonitorBounds();
 
-            bool glass = Renderer.IslandLiquidGlass;
-            if ((!glass && !UsesLegacyAcrylic) || Renderer.FullHideAlpha < 0.5f)
+            bool glass = Renderer.IslandGlassFamily;
+            // 预开启状态：岛体可能因「鼠标在实况窗上」淡出，但背板恰恰要在这时候按面板需求高度预抓。
+            // 三类入口都必须算进来：① 媒体面板（HasOpenPanel）② 悬停实况窗气泡 ③ 插件详情页
+            // （HasActiveDetailPage，走 Renderer.ActiveDetailHeight；右键展开前必有岛体悬停）。
+            // 少算任何一类，预抓屏就整段空转，展开动画追不上补抓 → 玻璃断档。
+            bool preopen = glass && (LiveWindowHost.HasOpenPanel || _isOverLiveWindow
+                || Renderer.HasActiveDetailPage || _isHovered);
+            if ((!glass && !UsesLegacyAcrylic) || (Renderer.FullHideAlpha < 0.5f && !preopen))
             {
                 if (_legacyCaptureActive)
                 {
@@ -172,11 +178,38 @@ namespace NotchPeninsula
             int capY = Math.Max(_cachedMonitorY, capBaseY);
             int capW = Math.Min(_cachedMonitorX + _cachedMonitorWidth, dstX + _scaledWidth) - capX;
             int capH = Math.Min(_cachedMonitorY + _cachedMonitorHeight, capBaseY + _scaledHeight) - capY;
+            // 详情页面板展开/收起期间：抓屏高度按「面板完全展开需要的高度」一次到位，
+            // 不跟动画中的窗口高度逐帧追赶 —— 旧背板追不上新几何时，玻璃只能退涂层（观感断档）
+            // 或越界采样发黑。一次抓到位后，岛体/面板向下生长的部分落在「抓屏时刻还是真桌面」的
+            // 图像行上，全程真玻璃；目标矩形不变，抓屏线程也不会反复重抓。
+            if (preopen)
+            {
+                // 展开前就按「完全展开需要的高度」预抓屏 ——
+                // 动画 340ms（ease-out 140ms 已完成 80%），事后补抓永远追不上；
+                // 提前抓到位，展开第一帧就有玻璃可采样。
+                // 高度取三类入口需求的最大值：媒体面板高度 / 插件详情页高度（MAX_WINDOW_HEIGHT 已含
+                // ActiveDetailHeight+45）/ 记住的面板高度，避免只按折叠态抓导致越界。
+                float panelH = Math.Max(
+                    LiveWindowHost.HasOpenPanel ? LiveWindowHost.RequiredWindowHeight
+                        : LiveWindowHost.CachedPanelRequiredHeight,
+                    Renderer.HasActiveDetailPage ? Renderer.MAX_WINDOW_HEIGHT : 0f);
+                float neededH = Math.Max(_currentHeight + 60f, panelH + 64f);
+                int rowsNeeded = Math.Min(_cachedMonitorY + _cachedMonitorHeight - capY,
+                    (int)MathF.Ceiling(neededH * _dpiScale));
+                if (rowsNeeded > capH)
+                {
+                    capH = rowsNeeded;
+                }
+            }
             if (glass && IslandBackdrop.DxgiAllowed && DxgiBackdrop.Available)
             {
                 float needed = Math.Max(_currentHeight + 60f, LiveWindowHost.RequiredWindowHeight + 64f);
                 int rows = Math.Max(120, (int)MathF.Ceiling(needed * _dpiScale));
-                capH = Math.Min(capH, (rows + 31) / 32 * 32);
+                int dxgiCap = (rows + 31) / 32 * 32;
+                // 预抓屏（上面 preopen 分支）已经按展开后的需求抬高 capH，这里绝不能再压回
+                // 折叠态高度 —— 上一版就是被这一刀切回 128，导致详情页面板展开时 src 越界、
+                // 玻璃退涂层断档。取最大值：DXGI 只负责抬高下限，不覆盖预抓结果。
+                capH = Math.Max(capH, dxgiCap);
             }
 
             // 交矩形与胶囊尺寸无关 → 胶囊变大变小只挪源矩形，不重抓，尺寸变换期间不闪
@@ -332,7 +365,7 @@ namespace NotchPeninsula
         // 设置面板切材质 / 换主题后调用（UI 线程）：标记过期，后台线程下一轮重抓
         public static void RequestAcrylicRebuild()
         {
-            if (UsesLegacyAcrylic || Renderer.IslandLiquidGlass) IslandBackdrop.Expire();
+            if (UsesLegacyAcrylic || Renderer.IslandGlassFamily) IslandBackdrop.Expire();
         }
 
         private static void ShutdownIslandBackdrop() => IslandBackdrop.Stop();

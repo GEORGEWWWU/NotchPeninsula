@@ -52,7 +52,7 @@ namespace NotchPeninsula
                 : RHYTHM_ROW_Y + TOGGLE_CARD_H;
 
         private float PersonalizeBaseRightBottom =>
-            Renderer.IslandLiquidGlass
+            Renderer.IslandLiquidGlass || Renderer.IslandLiquidRust
                 ? GLASS_CARD_Y + GlassCardH
                 : SIZE_CARD_Y + 150f;
 

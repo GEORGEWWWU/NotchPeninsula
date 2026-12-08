@@ -99,7 +99,7 @@ namespace NotchPeninsula
         /// <param name="valid">这个亮度是否来自一张真正合成出来的玻璃图。</param>
         internal static void UpdateGlassTextTone(int lum, bool valid)
         {
-            if (!IslandLiquidGlass || ThemeMode != 2) return;
+            if (!IslandGlassFamily || ThemeMode != 2) return;
             if (!valid)
             {
                 if (_glassTextKnown)
@@ -561,19 +561,23 @@ namespace NotchPeninsula
         {
             int material = IslandMaterialIndex;
             bool isLight = ThemeMode == 1 || (ThemeMode == 2 && SystemIsLightTheme);
-            if (material == 2 && ThemeMode == 2 && _glassTextKnown)
+            if ((material == 2 || material == 4) && ThemeMode == 2 && _glassTextKnown)
                 isLight = _glassTextIsLight;
 
             byte bgAlpha = (byte)(BgOpacityLevel * (material == 1 ? AcrylicTintMaxAlpha : 255) / 4);
             if (material != _loggedMaterial)
             {
                 _loggedMaterial = material;
-                string name = material switch { 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
+                string name = material switch { 4 => "液态玻璃重制版", 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
                 Logger.Info($"[背景材质] 材质={name}  主题={(isLight ? "浅" : "深")}");
             }
             var baseBg = isLight ? SKColors.White : SKColors.Black;
             // 插件背景：宿主不画任何底色，同时把这一事实如实地告诉插件（alpha=0，RGB 保留主题明暗供亮度采样）。
-            var bg = material == 3 ? baseBg.WithAlpha(0)
+            // Rust（clear 玻璃）：同样无涂层——玻璃自己就是近乎透明的 clear 材质。这里给 alpha=0 还有
+            // 一个关键作用：文字亮度网格（SampleToneGrid）按此 alpha 把涂层混进背板，alpha=0 →
+            // 网格 = 纯背板亮度，每个文字/图标才能按自己脚下区域的真实颜色自适应黑白。
+            // 旧玻璃的 TintColor 是它雾度着色的近似，仍按原样参与混合。
+            var bg = material == 3 || material == 4 ? baseBg.WithAlpha(0)
                 : material == 2 ? GlassMaterial.TintColor(isLight, GlassMaterial.BackdropReady)
                 : baseBg.WithAlpha(bgAlpha);
             _currentTextColor = isLight ? SKColors.Black : SKColors.White;
@@ -602,7 +606,7 @@ namespace NotchPeninsula
 
         public static Plugins.RenderTheme GetCurrentTheme()
             => new Plugins.RenderTheme(_currentTextColor, _currentSubTextColor,
-                IslandLiquidGlass ? GlassMaterial.TintColor(_paletteIsLight, GlassMaterial.BackdropReady) : _bgPaint.Color,
+                IslandGlassFamily ? GlassMaterial.TintColor(_paletteIsLight, GlassMaterial.BackdropReady) : _bgPaint.Color,
                 GLOBAL_DPI, NOTCH_BOTTOM_RADIUS);
 
         private static readonly object _renderLock = new();

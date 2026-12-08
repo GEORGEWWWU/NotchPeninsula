@@ -151,7 +151,7 @@ namespace NotchPeninsula
                     newHoveredGlassParamLevel = GlassLevelAt(newHoveredGlassParam, x);
 
                 float resetY = TITLE_BAR_HEIGHT + GLASS_CARD_Y + GlassResetTopY - _personalizeScroll;
-                newHoveredGlassReset = Renderer.IslandLiquidGlass
+                newHoveredGlassReset = (Renderer.IslandLiquidGlass || Renderer.IslandLiquidRust)
                     && y >= TITLE_BAR_HEIGHT && y < ContentBottom
                     && x >= GLASS_RESET_X && x <= GLASS_RESET_X + GLASS_RESET_W
                     && y >= resetY && y <= resetY + GLASS_RESET_H;

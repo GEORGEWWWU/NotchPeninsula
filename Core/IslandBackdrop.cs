@@ -112,6 +112,10 @@ namespace NotchPeninsula
         // ---- 渲染线程写入 ----
         private static volatile int _tx, _ty, _tw, _th;
         private static volatile bool _dirty;
+        // SetTarget 变更目标矩形时置位：旁路 MaskSettleMs 与刷新间隔，立即抓一帧（详情页开关用）。
+        // 抓成功才清除；_forceCapMs 是有效期（防抓屏持续失败时热循环）。
+        private static volatile bool _forceCap;
+        private static long _forceCapMs;
         private static volatile bool _expire;
 
         // ---- 后台线程独占 ----
@@ -395,6 +399,11 @@ namespace NotchPeninsula
             _ringValid = false;
             _tx = x; _ty = y; _tw = w; _th = h;
             _dirty = true;
+            // 目标矩形变了（详情页开/关各一次）：请求旁路 MaskSettleMs 与刷新间隔立即抓一帧。
+            // 动画中遮罩每帧都在变，正常节拍会把抓屏拖到动画结束（面板打开瞬间的玻璃断档就是它）；
+            // 隐身抓屏拿到的是纯桌面、与动画进度无关，立即抓是安全的。
+            _forceCap = true;
+            _forceCapMs = Environment.TickCount64;
             _work.Set();
         }
 
@@ -593,18 +602,23 @@ namespace NotchPeninsula
 
                 long now = Environment.TickCount64;
                 int gap = CaptureGap;
+                // 强制抓只在有效期内生效（600ms）：抓成功才清除。之前"进一次循环就清"，
+                // 首抓撞上 MinHideGrabMs 隐身节流被推迟后，force 已经丢了，后面又落回
+                // settle 闸门被动画拖到结束 —— 面板打开瞬间的玻璃断档就是这么剩下来的。
+                bool force = _forceCap && now - _forceCapMs < 600;
                 // 硬间隔：动画期间 SetMask 一直催抓，没有这一条就会每帧都回读一次屏幕。
                 // DXGI 下这个间隔只是"多久问一次屏幕有没有变"，成本几十微秒，所以放到 12ms。
                 // GDI 模式下直接用用户「刷新」档（最低 60ms）当硬间隔：
                 // 80ms 那道闸门是给"动画催抓"准备的，现在动画期间有 _dirty + 150ms 节流兜着，
                 // 再卡一道 80 只会让背景更慢。
                 int minGap = DxgiLive ? DxgiCheckMs : gap;
-                if (now - _lastMs < minGap) continue;
+                if (now - _lastMs < minGap && !force) continue;
 
                 // 岛体还在变形：环带采样点跟着动，比出来必然全是"变了"。
                 // ⚠️ 这里不能把 _dirty 吃掉 —— 吃掉的话变形结束后还要再等一个完整周期
                 //    （实测 settle 260 + gap 250 ≈ 半秒），观感就是"拖完岛体背景半天不更新"。
-                if (now - _maskShapeMs < MaskSettleMs) { _dirty = true; continue; }
+                // force（目标矩形变更，如详情页开关）旁路 settle：隐身抓屏与动画进度无关，立即抓。
+                if (now - _maskShapeMs < MaskSettleMs && !force) { _dirty = true; continue; }
 
                 // DXGI 的「无新帧」是立即返回的空查询，几乎零成本 —— 按 DxgiCheckMs 一直问即可，
                 // 桌面一变最多 10ms 就被发现，完全不用等用户设的「刷新」档。
@@ -615,7 +629,11 @@ namespace NotchPeninsula
 
                 try
                 {
-                    if (Capture()) { _lastMs = now; _statOk++; NoteCaptureOk(); }
+                    if (Capture())
+                    {
+                        _lastMs = now; _statOk++; NoteCaptureOk();
+                        _forceCap = false;   // 强制抓已兑现，恢复常规节拍
+                    }
                     else
                     {
                         _lastMs = now;     // 失败也别每 250ms 重试同一帧
@@ -1011,7 +1029,9 @@ namespace NotchPeninsula
 
                 // 连续变化（视频、滚动）时节流：每 MinHideGrabMs 才隐一次身，否则截图就真拍不到岛了。
                 // 被挡住的这轮不动环带基准 —— 下一轮还会判"变了"，闸门一过立刻抓。
-                if (nowMs - _lastHideGrabMs < MinHideGrabMs)
+                // 强制抓（详情页开关的 600ms 窗口）不受此限：一次额外的隐身换玻璃全程连续，值得。
+                bool forceNow = _forceCap && nowMs - _forceCapMs < 600;
+                if (nowMs - _lastHideGrabMs < MinHideGrabMs && !forceNow)
                 {
                     _statHideThrottled++;
                     return false;
@@ -1206,7 +1226,7 @@ namespace NotchPeninsula
         }
 
         private static bool IsCaptureAllowed(bool glass) => glass
-            ? Renderer.IslandLiquidGlass
+            ? Renderer.IslandGlassFamily
             : !NativeAcrylic.IsSupported && Renderer.IslandAcrylic;
 
         // 把岛体自己占的那块（背板图坐标）抹掉。

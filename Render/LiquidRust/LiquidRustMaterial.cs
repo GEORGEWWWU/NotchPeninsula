@@ -1,0 +1,91 @@
+namespace NotchPeninsula;
+
+/// <summary>
+/// 液态玻璃重制版的专属参数组，直接对应 liquid-rust 的 Material::clear() 旋钮
+/// （Apple 套件的 Clear Glass：锁屏/控制中心那款，亮暗两面同色调、无白化自适应）。
+/// 与旧的 6 档液态玻璃完全分开存放，互不覆盖。
+/// 第 2 档 = Material::clear() 的原始值；其余档按同一比例分布。
+/// </summary>
+internal static class LiquidRustMaterial
+{
+    internal const int Refraction = 0, Depth = 1, Dispersion = 2, Frost = 3;
+    internal const int Splay = 4, Specular = 5, Rim = 6, Edge = 7;
+
+    internal static readonly string[] Keys =
+    [
+        "LiquidRustRefraction", "LiquidRustDepth", "LiquidRustDispersion", "LiquidRustFrost",
+        "LiquidRustSplay", "LiquidRustSpecular", "LiquidRustRim", "LiquidRustEdge"
+    ];
+
+    internal static readonly string[] Labels = ["折射", "深度", "色散", "模糊", "铺展", "高光", "边缘光", "描边"];
+    internal static readonly string[] Levels = ["最低", "偏低", "标准", "偏高", "最高"];
+    private static readonly int[] DefaultLevels = [2, 2, 2, 2, 2, 2, 2, 2];
+    private static readonly int[] Settings = (int[])DefaultLevels.Clone();
+
+    internal static int DefaultLevel(int index) => DefaultLevels[index];
+    internal static int MaxLevel => Levels.Length - 1;
+    internal static int GetLevel(int index) => Volatile.Read(ref Settings[index]);
+    internal static void SetLevel(int index, int level) =>
+        Volatile.Write(ref Settings[index], Math.Clamp(level, 0, MaxLevel));
+
+    // Material::clear() 的 8 个旋钮，按 5 档展开。单位：depth/frost 为 pt。
+    private static readonly float[][] Values =
+    [
+        [0f, 0.35f, 0.7f, 1.0f, 1.4f],       // refraction
+        [10f, 20f, 30f, 45f, 60f],           // depth
+        [0f, 0.1f, 0.2f, 0.35f, 0.5f],       // dispersion
+        [0f, 3f, 6f, 10f, 16f],              // frost
+        [0f, 0.1f, 0.2f, 0.35f, 0.5f],       // splay
+        [0f, 0.2f, 0.4f, 0.55f, 0.7f],       // specular
+        [0f, 0.08f, 0.157f, 0.25f, 0.4f],    // rim
+        [0f, 0.1f, 0.2f, 0.35f, 0.5f],       // edge
+    ];
+
+    internal static float Value(int index) => Values[index][GetLevel(index)];
+}
+
+/// <summary>设置页用：按当前材质切换 6 档旧玻璃 / 8 档 Rust 参数组。</summary>
+internal static class IslandGlassParams
+{
+    private static bool Rust => Renderer.IslandLiquidRust;
+
+    internal static string[] Keys => Rust ? LiquidRustMaterial.Keys : GlassMaterial.Keys;
+    internal static string[] Labels => Rust ? LiquidRustMaterial.Labels : GlassMaterial.Labels;
+    internal static string[] Levels => Rust ? LiquidRustMaterial.Levels : GlassMaterial.Levels;
+    internal static int MaxLevel => Rust ? LiquidRustMaterial.MaxLevel : GlassMaterial.MaxLevel;
+    internal static int Count => Keys.Length;
+
+    internal static int GetLevel(int index) => Rust ? LiquidRustMaterial.GetLevel(index) : GlassMaterial.GetLevel(index);
+    internal static int DefaultLevel(int index) => Rust ? LiquidRustMaterial.DefaultLevel(index) : GlassMaterial.DefaultLevel(index);
+
+    internal static void Apply(int index, int level, Action<string, int> save)
+    {
+        if (Rust)
+        {
+            LiquidRustMaterial.SetLevel(index, level);
+            save(LiquidRustMaterial.Keys[index], LiquidRustMaterial.GetLevel(index));
+        }
+        else
+        {
+            GlassMaterial.SetLevel(index, level);
+            save(GlassMaterial.Keys[index], GlassMaterial.GetLevel(index));
+        }
+    }
+
+    internal static void ResetDefaults(Action<string, int> save)
+    {
+        for (int i = 0; i < Count; i++) Apply(i, DefaultLevel(i), save);
+    }
+
+    /// <summary>滑轨右侧的数值文字：旧玻璃的模糊/折射用「关轻中强」，刷新用频率，其余用档位名。</summary>
+    internal static string[] ValueLabels(int index, string[] refreshLabels)
+    {
+        if (Rust) return Levels;
+        return index switch
+        {
+            GlassMaterial.Blur or GlassMaterial.Refraction => GlassMaterial.BlurLabels,
+            GlassMaterial.CaptureRate => refreshLabels,
+            _ => GlassMaterial.Levels
+        };
+    }
+}

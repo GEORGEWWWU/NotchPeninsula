@@ -200,10 +200,13 @@ namespace NotchPeninsula
                     Renderer.MediaRhythmEnabled = (int)key.GetValue(Renderer.MediaRhythmEnabledKey, 0) != 0;
                     Renderer.MediaRhythmColor = (Renderer.MediaRhythmColorMode)(int)key.GetValue(Renderer.MediaRhythmColorKey, 0);
                     Renderer.LoadMediaPersonalizeSettings(key);
-                    Renderer.IslandMaterialIndex = pluginBackground ? 3 : glass ? 2 : acrylic ? 1 : 0;
+                    int savedMaterial = (int)key.GetValue("IslandMaterialIndex", -1);
+                    Renderer.IslandMaterialIndex = savedMaterial >= 0 && savedMaterial <= 4
+                        ? savedMaterial
+                        : pluginBackground ? 3 : glass ? 2 : acrylic ? 1 : 0;
                     // 液态玻璃下主题固定「自动」（见 Renderer.ThemeMode / IslandMaterialIndex）：
                     // 注册表里的旧值顺手改写，下次启动读到的就是钳制后的结果。
-                    if (Renderer.IslandLiquidGlass) SaveSetting("ThemeMode", 2);
+                    if (Renderer.IslandGlassFamily) SaveSetting("ThemeMode", 2);
                     if (legacyGlass)
                     {
                         SaveSetting("IslandLiquidGlass", pluginBackground ? 0 : 1);
@@ -212,6 +215,8 @@ namespace NotchPeninsula
 
                     for (int i = 0; i < GlassMaterial.Keys.Length; i++)
                         GlassMaterial.SetLevel(i, (int)key.GetValue(GlassMaterial.Keys[i], GlassMaterial.DefaultLevel(i)));
+                    for (int i = 0; i < LiquidRustMaterial.Keys.Length; i++)
+                        LiquidRustMaterial.SetLevel(i, (int)key.GetValue(LiquidRustMaterial.Keys[i], LiquidRustMaterial.DefaultLevel(i)));
 
                     // 本来就开着的，沿用注册表里的勾选状态。
                     // 不勾的话升级后媒体会整个消失。

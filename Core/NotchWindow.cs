@@ -259,6 +259,7 @@ namespace NotchPeninsula
 
         // 画布栈深度异常的日志节流
         private long _canvasDepthLogMs;
+        private long _canvasDumpMs = -10000;
         // DPI 缩放相关
         private float _dpiScale = 1f;
         private int _scaledWidth;
@@ -1868,6 +1869,27 @@ namespace NotchPeninsula
 
                 Renderer.Draw(canvas, _media, _isHovered && !_isOverLiveWindow, _currentWidth, _currentHeight, startupProgress, _currentBars, _currentToast, _currentStyleProgress, transitionAlpha);
                 tDrawDone = Environment.TickCount64;
+
+                // NPS_RUST_DUMP=1：整幅画布转储（2s 节流）；=2：300ms 高频档，抓展开过渡的瞬时状态。
+                string dumpMode = Environment.GetEnvironmentVariable("NPS_RUST_DUMP") ?? "";
+                int dumpIntervalMs = dumpMode == "1" ? 2000 : dumpMode == "2" ? 300 : int.MaxValue;
+                if (dumpIntervalMs != int.MaxValue
+                    && Environment.TickCount64 - _canvasDumpMs >= dumpIntervalMs)
+                {
+                    _canvasDumpMs = Environment.TickCount64;
+                    var peek = _renderSurface?.PeekPixels();
+                    if (peek != null)
+                    {
+                        var pi = peek.Info;
+                        using var bmp = new SKBitmap(pi);
+                        peek.ReadPixels(bmp.Info, bmp.GetPixels(), bmp.RowBytes, 0, 0);
+                        using var img = SKImage.FromBitmap(bmp);
+                        using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+                        string dir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                        using var fs = System.IO.File.Create(System.IO.Path.Combine(dir, "NotchPeninsula", "rust_canvas.png"));
+                        data.SaveTo(fs);
+                    }
+                }
             }
             finally
             {

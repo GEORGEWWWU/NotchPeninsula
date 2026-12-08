@@ -243,11 +243,13 @@ namespace NotchPeninsula
                     break;
                 case DropdownKind.Material:
                     if (Renderer.MediaBackgroundNeedsAcrylic) break;
-                    Renderer.IslandMaterialIndex = option;
+                    // option 是显示顺序下标，换算回内部材质号（重制版显示在插件背景上面但仍是 4）。
+                    Renderer.IslandMaterialIndex = MaterialOrder[Math.Clamp(option, 0, MaterialOrder.Length - 1)];
                     Renderer.ApplyThemeColors();
                     Program.SaveSetting("IslandAcrylic", Renderer.IslandAcrylic ? 1 : 0);
                     Program.SaveSetting("IslandLiquidGlass", Renderer.IslandLiquidGlass ? 1 : 0);
                     Program.SaveSetting("IslandPluginBackground", Renderer.IslandPluginBackground ? 1 : 0);
+                    Program.SaveSetting("IslandMaterialIndex", Renderer.IslandMaterialIndex);
                     Program.SaveSetting("ThemeMode", Renderer.ThemeMode);
                     NotchWindow.RequestAcrylicRebuild();
                     break;
@@ -739,7 +741,7 @@ namespace NotchPeninsula
 
                 Render();
             }
-            else if (_selectedTab == 5 && Renderer.IslandLiquidGlass && _hoveredGlassReset)
+            else if (_selectedTab == 5 && (Renderer.IslandLiquidGlass || Renderer.IslandLiquidRust) && _hoveredGlassReset)
             {
                 ResetGlassDefaults();
                 _hoveredGlassReset = false;   // 一次性动作：留着会连点两下又按一遍

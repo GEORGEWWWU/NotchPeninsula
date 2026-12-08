@@ -22,7 +22,7 @@ public static partial class Renderer
         set
         {
             _mediaRhythmEnabled = value;
-            if (IslandLiquidGlass) ThemeMode = 2;
+            if (IslandGlassFamily) ThemeMode = 2;
         }
     }
 
