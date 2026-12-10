@@ -43,6 +43,7 @@ namespace NotchPeninsula
                     MediaLiveWindowController.SetEnabled((int)key.GetValue("MediaLiveWindow", 0) != 0);
                     MediaController.LyricDelayOffset = Convert.ToSingle(key.GetValue("LyricDelayOffset", 0f));
                     NotchWindow.IsToastEnabled = (int)key.GetValue("ToastEnabled", 1) != 0;
+                    SystemAwareness.UserEnabled = (int)key.GetValue("SystemAwarenessEnabled", 0) != 0;
                     // 「推荐安装网易酷狗时间轴插件」：用户点过拒收就永久静默。
                     NotchWindow.IsTimelinePluginTipDismissed =
                         (int)key.GetValue("TimelinePluginTipDismissed", 0) != 0;
@@ -197,6 +198,8 @@ namespace NotchPeninsula
                     bool acrylic = (int)key.GetValue("IslandAcrylic", 0) != 0;
                     bool pluginBackground = (int)key.GetValue("IslandPluginBackground", 0) != 0;
                     Renderer.IslandImmersiveMode = (int)key.GetValue("IslandImmersiveMode", 0) != 0;
+                    // 截图隐藏岛：默认关；只在液态玻璃重制版下生效（材质切换时会钳制）。
+                    Renderer.HideIslandFromCapture = (int)key.GetValue("HideIslandFromCapture", 0) != 0;
                     Renderer.MediaRhythmEnabled = (int)key.GetValue(Renderer.MediaRhythmEnabledKey, 0) != 0;
                     Renderer.MediaRhythmColor = (Renderer.MediaRhythmColorMode)(int)key.GetValue(Renderer.MediaRhythmColorKey, 0);
                     Renderer.LoadMediaPersonalizeSettings(key);
@@ -464,7 +467,11 @@ namespace NotchPeninsula
                 if (Environment.GetEnvironmentVariable("NPS_LIVE_DEMO") == "1") LiveWindowDemo.Start();
 #endif
 
+                // 系统感知采样线程：开关关闭时线程仍跑（开销可忽略），由 EffectiveEnabled 决定是否入队。
+                SystemAwareness.Start();
+
                 window.Run();
+                SystemAwareness.Stop();
 
                 // 走到这里说明消息循环是自己结束的（收到 WM_QUIT），而不是被 Environment.Exit 硬杀的。
                 // 这一行必须留着：否则「正常退出」和「退出时被强杀」在 app.log 里长得一模一样

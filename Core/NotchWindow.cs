@@ -81,6 +81,7 @@ namespace NotchPeninsula
         private ToastData? _currentToast = new ToastData();
         public ToastData? CurrentToast => _currentToast;
         private DateTime _toastEndTime;
+        private uint _awarenessToastId;   // 系统感知事件条专用 ID 段，避开真实通知的 NotificationId
         private long _animStartTs;
         private readonly IntPtr _hCursorArrow;
         private readonly SystemSettingsManager audio;
@@ -538,6 +539,13 @@ namespace NotchPeninsula
                 throw new Exception($"创建窗口失败！错误码: {Marshal.GetLastWin32Error()}");
             else Info($"窗口创建成功，句柄: {_hwnd}");
             InstanceHandle = _hwnd;
+            // 启动时 Program 读注册表设 HideIslandFromCapture 时窗口还没建好，affinity 落不了地；
+            // 这里补一次应用，否则「截图隐藏岛」开着但截图里仍看得到岛。
+            if (Renderer.HideIslandFromCapture && Renderer.IslandLiquidRust)
+            {
+                bool ok = Renderer.SetCaptureHide(true);
+                Info($"[截图隐藏岛] 启动补贴 affinity→{ok} hwnd={_hwnd}");
+            }
             SetupIslandDropTarget();
 
             _renderThread = new Thread(RenderThreadLoop)
@@ -804,6 +812,7 @@ namespace NotchPeninsula
             // MSP 节点先下线：撤下 ~/.msp/nodes 里的声明文件，此后不再接对端调用；
             // 不撤的话对端要等 30 秒租约过期才发现我们走了。Stop() 幂等。
             try { MspNotchBridge.Stop(); } catch (Exception ex) { Error("停止 MSP 节点失败", ex); }
+            SystemAwareness.Stop();
 
             try { _instanceForExit?.ShutdownResources(); }
             catch (Exception ex) { Error("释放窗口资源失败", ex); }
@@ -925,6 +934,23 @@ namespace NotchPeninsula
         private static NotchWindow? _instanceForExit;
 
         private static NotchWindow? _liveInstance;
+
+        // 抓屏线程发布新背板后用它把渲染线程从等待里立刻叫醒：
+        // 不叫的话新背景要白等到下一个刷新周期（60Hz 最多 16.7ms），
+        // 而这一项正好是「0ms 档看起来还是不跟手」的主要来源。
+        // 6ms 节流：0ms 档背板可能每 2ms 就更新一次，不限制会把渲染线程打成几百 fps。
+        private static long _lastBackdropWakeMs;
+
+        internal static void RequestBackdropFrame()
+        {
+            long now = Environment.TickCount64;
+            if (now - _lastBackdropWakeMs < 6) return;
+            _lastBackdropWakeMs = now;
+            _liveInstance?._passthroughFrameRequested.Set();
+        }
+
+        // 这帧要上屏的背板是什么时候交付的（0 = 本帧没有新背板）。
+        private long _backdropPublishMs;
         #region 监听
         private async System.Threading.Tasks.Task InitializeListenerAsync()
         {
@@ -1405,6 +1431,29 @@ namespace NotchPeninsula
                     Renderer.ToastActionHovered = false;
                 }
 
+                // 系统感知事件：没有 Toast 在展示时逐条取出上岛，复用同一套计时 / 淡出管线。
+                if (_currentToast == null && SystemAwareness.HasPending)
+                {
+                    var awareness = SystemAwareness.Take();
+                    if (awareness != null)
+                    {
+                        // 独立 ID 段：避免与 NotificationId=0 的真实通知共用绘制缓存键。
+                        _awarenessToastId++;
+                        _currentToast = new ToastData
+                        {
+                            Title = awareness.Title,
+                            Body = awareness.Detail,
+                            AppName = "系统感知",
+                            Awareness = awareness,
+                            NotificationId = 0xF0000000u | _awarenessToastId,
+                            Duration = awareness.Duration
+                        };
+                        _toastEndTime = DateTime.Now.Add(awareness.Duration);
+                        clicked_info = true;
+                        Renderer.ToastActionHovered = false;
+                    }
+                }
+
                 // 网易云 / 酷狗播放且未装时间轴插件时，推荐一次（已有通知时不抢屏）。
                 TickTimelinePluginTip();
 
@@ -1654,8 +1703,14 @@ namespace NotchPeninsula
                 }
                 else if (isToastActive)
                 {
-                    expectedTargetWidth = Renderer.GetToastAutoWidth(_currentToast);
-                    expectedTargetHeight = Renderer.TOAST_HEIGHT;
+                    bool isAwareness = _currentToast?.Awareness != null;
+                    expectedTargetWidth = isAwareness
+                        ? Renderer.GetAwarenessWidth(_currentToast!.Awareness!)
+                        : Renderer.GetToastAutoWidth(_currentToast);
+                    // 感知条是单行紧凑内容，用自己的高度口径，不跟随可调的 TOAST_HEIGHT。
+                    expectedTargetHeight = isAwareness
+                        ? Renderer.AWARENESS_HEIGHT
+                        : Renderer.TOAST_HEIGHT;
                 }
                 else if (Renderer.SilentActive)
                 {
@@ -1916,11 +1971,20 @@ namespace NotchPeninsula
             // 这几类帧的像素必然在变（动画 / 叠化 / 启动淡入 / 悬停展开），
             // 拿过去比一整张画布（1.8~4MB 逐字节）纯属白读 —— 直接提交，
             // 把「像素没变就别传」那项优化留给真正可能静止的帧。
+            // 感知条动画图标逐帧变化：必须直接提交，否则会被 CanSkipUpload 的像素比较判为静止而跳过。
+            bool awarenessAnimating = _currentToast?.Awareness != null && isToastActive;
             bool visiblyMoving = _isAnimating || _isYAnimating || _isStyleAnimating
-                                 || startupProgress < 1f || transitionAlpha < 1f;
+                                 || startupProgress < 1f || transitionAlpha < 1f
+                                 || awarenessAnimating;
 
             if (Renderer.FullHideAlpha > 0f || _isYAnimating) UpdateWindow(visiblyMoving);
             else HideNativeBackdrop();
+            // 量化「背板可用 → 上屏」：这一项大说明瓶颈在渲染排程而不是抓屏。
+            if (_backdropPublishMs > 0)
+            {
+                IslandBackdrop.NoteShownOnScreen(_backdropPublishMs);
+                _backdropPublishMs = 0;
+            }
             // 不可见帧只需要这一帧全透明底；之后整帧跳过（见 3.5）。
             _invisibleFrameUploaded = frameInvisible;
 
@@ -2033,7 +2097,12 @@ namespace NotchPeninsula
                 };
 
                 // 直接提交已经画好的 _memDc
-                if (!Win32.UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _memDc, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA))
+                // 与抓屏线程的 affinity 切换互斥：两件事同时落到 DWM 会让它重建捕获版本时
+                // 撞掉这一帧（屏幕上岛体闪一下）。临界区只有这一次 API 调用，抓屏线程最多等这么久。
+                bool shown;
+                lock (Renderer.CaptureAffinityLock)
+                    shown = Win32.UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _memDc, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
+                if (!shown)
                 {
                     long nowFail = Environment.TickCount64;
                     if (nowFail - _lastUploadWarnMs >= 5000)
@@ -2760,6 +2829,11 @@ namespace NotchPeninsula
                             _suppressOutsideCollapse = true;
                             return (IntPtr)0;
                         }
+
+                        // 系统感知事件条纯展示：点它不该触发插件 / 媒体等的点击逻辑。
+                        if (_isHovered && _currentToast?.Awareness != null
+                            && cy >= hitTopY && cy <= hitTopY + Renderer.TOAST_HEIGHT)
+                            return (IntPtr)0;
 
                         if (_isHovered && _currentToast != null
                             && cy >= hitTopY && cy <= hitTopY + Renderer.TOAST_HEIGHT)

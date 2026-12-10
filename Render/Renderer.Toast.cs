@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SkiaSharp;
 
 namespace NotchPeninsula
@@ -122,6 +123,12 @@ namespace NotchPeninsula
 
         private static void DrawToastLayer(SKCanvas canvas, ToastData toast, float left, float right, float currentHeight)
         {
+            if (toast.Awareness != null)
+            {
+                DrawAwarenessLayer(canvas, toast.Awareness, left, right, currentHeight);
+                return;
+            }
+
             // 整帧用一份字号快照：改字号的那一帧也不会出现「行高按新值、字形按旧值」。
             float senderSize = ToastSenderSize;
             float bodySize = ToastBodySize;
@@ -313,6 +320,408 @@ namespace NotchPeninsula
                     actionRect.MidY + _tagTextPaint.TextSize * 0.35f, _tagTextPaint, 255);
                 _tagTextPaint.Color = _currentTextColor;   // 与 ApplyThemeColors 的默认值一致
             }
+        }
+
+        // ═════════════════════════ 系统感知条 ═════════════════════════
+        // 单行紧凑布局：图标 + 单行文案，或图标 + 进度条 + 百分比。
+        // 纯展示，不参与命中测试；专用画笔避免污染 Toast / 媒体的共享画笔。
+
+        /// <summary>感知条专用高度：单行内容，比普通 Toast 更扁；不随 TOAST_HEIGHT 设置变化。</summary>
+        public const float AWARENESS_HEIGHT = 40f;
+
+        private const float AW_ICON_BOX = 18f;      // 图标绘制区：24×24 图标等比缩进这个方框
+        private const float AW_ICON_STROKE = 1.6f;  // 24 单位坐标系下的描边宽度
+        private const float AW_ICON_LEFT = 20f;     // 左留白：图标不贴岛体边缘
+        private const float AW_TEXT_GAP = 12f;      // 图标到内容的间距
+        private const float AW_RIGHT_PAD = 22f;     // 右留白
+        private const float AW_BAR_W = 92f;
+        private const float AW_BAR_H = 5f;
+        private const float AW_PCT_GAP = 10f;       // 进度条与百分比的间距
+        private const float AW_TEXT_SIZE = 13f;
+        private const float AW_BASELINE_DY = 4.5f;  // 单行文本基线相对垂直中心的偏移
+        private const float AW_MIN_W = 168f;        // 宽度下限：文案很短时也不塌成窄胶囊
+
+        /// <summary>
+        /// 24×24 viewBox 的线描图标，path 取自 Lucide v1.89.0（ISC）。
+        /// 感知条只画这里的静态终点；形变过程走 AwMorphData 的 morphicons spring 帧。
+        /// </summary>
+        private sealed class AwIcon
+        {
+            public readonly SKPath[] Parts;
+            public readonly float MidX;
+            public readonly float MidY;
+
+            public AwIcon(params string[] parts)
+            {
+                Parts = new SKPath[parts.Length];
+                float minX = float.MaxValue, minY = float.MaxValue;
+                float maxX = float.MinValue, maxY = float.MinValue;
+                for (int i = 0; i < Parts.Length; i++)
+                {
+                    var path = SKPath.ParseSvgPathData(parts[i]) ?? new SKPath();
+                    Parts[i] = path;
+                    var b = path.Bounds;
+                    if (b.Left < minX) minX = b.Left;
+                    if (b.Top < minY) minY = b.Top;
+                    if (b.Right > maxX) maxX = b.Right;
+                    if (b.Bottom > maxY) maxY = b.Bottom;
+                }
+                MidX = (minX + maxX) / 2f;
+                MidY = (minY + maxY) / 2f;
+            }
+        }
+
+        // 音量四档：1=低（仅主体）2=中（+1 条声波）3=高（+2 条声波）。
+        private const string AW_BODY =
+            "M 11 4.702 a 0.705 0.705 0 0 0 -1.203 -0.498 L 6.413 7.587 A 1.4 1.4 0 0 1 5.416 8 H 3 a 1 1 0 0 0 -1 1 v 6 a 1 1 0 0 0 1 1 h 2.416 a 1.4 1.4 0 0 1 0.997 0.413 l 3.383 3.384 A 0.705 0.705 0 0 0 11 19.298 z";
+        private const string AW_ARC1 = "M 16 9 a 5 5 0 0 1 0 6";
+        private const string AW_ARC2 = "M 19.364 18.364 a 9 9 0 0 0 0 -12.728";
+
+        private static readonly AwIcon _awTier1Icon = new AwIcon(AW_BODY);
+        private static readonly AwIcon _awTier2Icon = new AwIcon(AW_BODY, AW_ARC1);
+        private static readonly AwIcon _awTier3Icon = new AwIcon(AW_BODY, AW_ARC1, AW_ARC2);
+        // volume-x：喇叭主体 + 两条斜杠
+        private static readonly AwIcon _awMutedIcon = new AwIcon(AW_BODY, "m 16.5 14.5 5 -5", "m 16.5 9.5 5 5");
+        // keyboard：外框 + 键位 + 空格线
+        private static readonly AwIcon _awKeyboardIcon = new AwIcon(
+            "M 4 4 h 16 a 2 2 0 0 1 2 2 v 12 a 2 2 0 0 1 -2 2 H 4 a 2 2 0 0 1 -2 -2 V 6 a 2 2 0 0 1 2 -2 z",
+            "M 6 8 h 0.01", "M 10 8 h 0.01", "M 14 8 h 0.01", "M 18 8 h 0.01",
+            "M 8 12 h 0.01", "M 12 12 h 0.01", "M 16 12 h 0.01", "M 7 16 h 10");
+        // usb：两圆点 + 主干 + 箭头与支线
+        private static readonly AwIcon _awUsbIcon = new AwIcon(
+            "M 9 7 a 1 1 0 1 0 2 0 a 1 1 0 1 0 -2 0",
+            "M 3 20 a 1 1 0 1 0 2 0 a 1 1 0 1 0 -2 0",
+            "M 4.7 19.3 L 19 5",
+            "m 21 3 -3 1 2 2 Z", "M 9.26 7.68 L 5 12 l 2 5", "m 10 14 5 2 3.5 -3.5", "m 18 12 1 -1 1 1 -1 1 Z");
+        // wifi：圆点 + 三条弧
+        private static readonly AwIcon _awWifiIcon = new AwIcon(
+            "M 12 20 h 0.01",
+            "M 2 8.82 a 15 15 0 0 1 20 0",
+            "M 5 12.859 a 10 10 0 0 1 14 0",
+            "M 8.5 16.429 a 5 5 0 0 1 7 0");
+        // battery-charging：框体 + 正极 + 闪电
+        private static readonly AwIcon _awPowerIcon = new AwIcon(
+            "M 14.856 6 H 16 a 2 2 0 0 1 2 2 v 8 a 2 2 0 0 1 -2 2 h -2.935",
+            "M 22 14 v -4",
+            "M 5.14 18 H 4 a 2 2 0 0 1 -2 -2 V 8 a 2 2 0 0 1 2 -2 h 2.936",
+            "m 11 7 -3 5 h 4 l -3 5");
+
+        // 图标描边笔：静态图标与形变帧共用，颜色每帧按底色重设。
+        private static readonly SKPaint _awIconPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke, StrokeWidth = AW_ICON_STROKE,
+            StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round,
+            IsAntialias = true, Color = SKColors.White
+        };
+        private static readonly SKPaint _awTextPaint = new SKPaint
+        {
+            IsAntialias = true, Color = SKColors.White, TextSize = AW_TEXT_SIZE
+        };
+        private static readonly SKPaint _awBarBgPaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
+        private static readonly SKPaint _awBarPaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
+
+        /// <summary>充电强调色：只替换图标与进度填充，其余元素仍按底色自动黑 / 白。</summary>
+        private static readonly SKColor AW_CHARGE_GREEN = new SKColor(74, 222, 128);
+
+        private static string AwarenessPrimaryText(SystemAwarenessEvent e) => e.Kind switch
+        {
+            SystemAwarenessKind.InputMethod => e.Detail,
+            SystemAwarenessKind.Usb or SystemAwarenessKind.Wifi when !string.IsNullOrEmpty(e.Detail)
+                => $"{e.Title} \"{e.Detail}\"",
+            _ => e.Title
+        };
+
+        // 百分比按整数值缓存：稳定态每帧复用同一字符串，不再逐帧分配。
+        private static int _awPctValue = int.MinValue;
+        private static string _awPctText = "0%";
+
+        private static string AwarenessPercent(SystemAwarenessEvent e)
+        {
+            int pct = (int)MathF.Round(Math.Clamp(e.Progress, 0f, 1f) * 100f);
+            if (pct != _awPctValue)
+            {
+                _awPctValue = pct;
+                _awPctText = $"{pct}%";
+            }
+            return _awPctText;
+        }
+
+        private static void DrawAwarenessLayer(SKCanvas canvas, SystemAwarenessEvent e, float left, float right, float currentHeight)
+        {
+            float cy = currentHeight / 2f;
+            bool charging = e.Kind == SystemAwarenessKind.Power && e.Title.Contains("充电", StringComparison.Ordinal);
+
+            // 图标：按脚下底色选黑 / 白，充电保留绿色强调；
+            // 岛体尺寸动画停稳后，再用 morphicons spring 曲线播放一遍形变。
+            float iconLeft = left + AW_ICON_LEFT;
+            SKColor iconColor = charging
+                ? AW_CHARGE_GREEN
+                : ToneColor(new SKRect(iconLeft, cy - AW_ICON_BOX / 2f,
+                    iconLeft + AW_ICON_BOX, cy + AW_ICON_BOX / 2f), 255);
+            DrawAwarenessIcon(canvas, e, iconColor, iconLeft + AW_ICON_BOX / 2f, cy,
+                Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+
+            float contentX = iconLeft + AW_ICON_BOX + AW_TEXT_GAP;
+            float contentRight = right - AW_RIGHT_PAD;
+            _awTextPaint.Typeface = _semiBoldTypeface;
+            _awTextPaint.TextSize = AW_TEXT_SIZE;
+            float baseline = cy + AW_BASELINE_DY;
+
+            if (e.Progress >= 0f)
+            {
+                // 有进度：进度条 + 右端百分比（音量 / 静音 / 电源）。
+                string pct = AwarenessPercent(e);
+                float pctW = _awTextPaint.MeasureText(pct);
+                float barW = Math.Max(0f, Math.Min(AW_BAR_W, contentRight - pctW - AW_PCT_GAP - contentX));
+                float barY = cy - AW_BAR_H / 2f;
+
+                // 底槽与填充共用一次底色判定，两者黑白始终一致，不会出现「黑槽白条」。
+                SKColor barInk = ToneColor(new SKRect(contentX, barY, contentX + barW, barY + AW_BAR_H), 255);
+                _awBarBgPaint.Color = barInk.WithAlpha(52);
+                canvas.DrawRoundRect(contentX, barY, barW, AW_BAR_H, AW_BAR_H / 2f, AW_BAR_H / 2f, _awBarBgPaint);
+
+                float fillW = barW * Math.Clamp(e.Progress, 0f, 1f);
+                if (fillW > 0.5f)
+                {
+                    _awBarPaint.Color = charging ? AW_CHARGE_GREEN : barInk;
+                    canvas.DrawRoundRect(contentX, barY, fillW, AW_BAR_H, AW_BAR_H / 2f, AW_BAR_H / 2f, _awBarPaint);
+                }
+                // 百分比按自己脚下的底色选黑 / 白，浅色亚克力下自动变深字。
+                DrawToneText(canvas, pct, contentRight - pctW, baseline, _awTextPaint, 255);
+            }
+            else
+            {
+                // 无进度：单行文案（输入法 / U 盘 / Wi-Fi），超长截断，按底色自动黑 / 白。
+                string text = FitAwarenessText(AwarenessPrimaryText(e), _awTextPaint, contentRight - contentX);
+                DrawToneText(canvas, text, contentX, baseline, _awTextPaint, 255);
+            }
+        }
+
+        // ── 图标形变：morphicons spring 曲线，岛体停稳后播放一遍 ──
+        // snappy 是 morphicons 的默认预设：k=420、c=30 → ζ≈0.732，欠阻尼、带轻微回弹。
+        // 阻尼振荡用到的四个量全部预算好，运行时只剩 Exp / Cos / Sin 三次三角函数。
+        private static readonly double AW_WN = Math.Sqrt(420.0);
+        private static readonly double AW_ZETA = 30.0 / (2.0 * Math.Sqrt(420.0));
+        private static readonly double AW_DECAY = AW_ZETA * AW_WN;
+        private static readonly double AW_WD = AW_WN * Math.Sqrt(1.0 - AW_ZETA * AW_ZETA);
+
+        private static SystemAwarenessEvent? _awAnimEvent;   // 当前正在播放 / 停留的事件
+        private static bool _awAnimStarted;
+        private static double _awAnimStartSec;
+
+        /// <summary>
+        /// 形变帧的 SKPath 缓存，按 [pair][frame] 懒解析：
+        /// 帧只在上岛瞬间用到，预解析全部是浪费；按索引取也避开了拿整条 d 串做哈希键。
+        /// </summary>
+        private static readonly SKPath?[][] _awMorphPaths = new SKPath?[AwMorphData.ByPair.Length][];
+
+        // AwMorphData.ByPair 的索引，顺序与生成脚本一致。
+        private const int AW_PAIR_VOL_1_2 = 0;
+        private const int AW_PAIR_VOL_2_3 = 1;
+        private const int AW_PAIR_VOL_1_3 = 2;
+        private const int AW_PAIR_MUTE = 3;
+        private const int AW_PAIR_INPUT = 4;
+        private const int AW_PAIR_WIFI = 5;
+        private const int AW_PAIR_POWER = 6;
+        private const int AW_PAIR_USB = 7;
+
+        /// <summary>morphicons snappy 弹簧进度：从静止起步，t 为已过秒数。</summary>
+        private static float AwSpringProgress(double seconds)
+        {
+            double x = 1.0 - Math.Exp(-AW_DECAY * seconds)
+                * (Math.Cos(AW_WD * seconds) + (AW_DECAY / AW_WD) * Math.Sin(AW_WD * seconds));
+            return (float)Math.Clamp(x, 0.0, 1.0);
+        }
+
+        /// <summary>按事件挑形变对；返回 -1 表示无需动画（直接画静止图标）。</summary>
+        private static int AwarenessPair(SystemAwarenessEvent e, out bool reverse)
+        {
+            reverse = false;
+            switch (e.Kind)
+            {
+                case SystemAwarenessKind.Volume:
+                case SystemAwarenessKind.Muted:
+                {
+                    int from = e.FromVolumeTier >= 0 ? e.FromVolumeTier : e.VolumeTier;
+                    int to = Math.Clamp(e.VolumeTier, 0, 3);
+                    if (to == 0) return AW_PAIR_MUTE;                 // 静音：叉号从主体里长出
+                    if (from <= 0)
+                    {
+                        // 取消静音：低档没有声波可长，改放静音的逆向（叉号收回主体）。
+                        if (to == 1) { reverse = true; return AW_PAIR_MUTE; }
+                        return to >= 3 ? AW_PAIR_VOL_1_3 : AW_PAIR_VOL_1_2;
+                    }
+                    if (from == to) return -1;
+                    reverse = from > to;
+                    int lo = Math.Min(from, to), hi = Math.Max(from, to);
+                    return (lo, hi) switch
+                    {
+                        (1, 2) => AW_PAIR_VOL_1_2,
+                        (2, 3) => AW_PAIR_VOL_2_3,
+                        (1, 3) => AW_PAIR_VOL_1_3,
+                        _ => -1
+                    };
+                }
+                case SystemAwarenessKind.InputMethod: return AW_PAIR_INPUT;
+                case SystemAwarenessKind.Usb: return AW_PAIR_USB;
+                case SystemAwarenessKind.Wifi: return AW_PAIR_WIFI;
+                default: return AW_PAIR_POWER;
+            }
+        }
+
+        /// <summary>事件图标的静止形态（= 形变终点）。</summary>
+        private static AwIcon AwarenessStaticIcon(SystemAwarenessEvent e) => e.Kind switch
+        {
+            SystemAwarenessKind.Volume or SystemAwarenessKind.Muted => TierIcon(Math.Clamp(e.VolumeTier, 0, 3)),
+            SystemAwarenessKind.InputMethod => _awKeyboardIcon,
+            SystemAwarenessKind.Usb => _awUsbIcon,
+            SystemAwarenessKind.Wifi => _awWifiIcon,
+            _ => _awPowerIcon
+        };
+
+        /// <summary>画图标：形变过程中走帧动画，其余情况直接画静止形态。</summary>
+        private static void DrawAwarenessIcon(SKCanvas canvas, SystemAwarenessEvent e, SKColor color,
+            float cx, float cy, double nowSec)
+        {
+            float scale = AW_ICON_BOX / 24f;
+            AwIcon target = AwarenessStaticIcon(e);
+            int pair = AwarenessPair(e, out bool reverse);
+            if (pair < 0)
+            {
+                DrawIconStatic(canvas, target, color, cx, cy, scale);
+                return;
+            }
+
+            // 事件切换（引用变化）复位；等岛体尺寸动画停稳后再起播，同一事件只播一遍。
+            if (!ReferenceEquals(e, _awAnimEvent))
+            {
+                _awAnimEvent = e;
+                _awAnimStarted = false;
+            }
+            if (!_awAnimStarted && !NotchWindow.IslandResizeAnimating)
+            {
+                _awAnimStarted = true;
+                _awAnimStartSec = nowSec;
+            }
+
+            float t = _awAnimStarted ? AwSpringProgress(nowSec - _awAnimStartSec) : 0f;
+            if (t >= 0.9995f)
+            {
+                DrawIconStatic(canvas, target, color, cx, cy, scale);
+                return;
+            }
+
+            // 20 帧在 ~0.35s 内走完，直接取帧会有台阶感；相邻两帧 alpha 叠化抹平。
+            int last = AwMorphData.Frames - 1;
+            float fi = t * last;
+            int i0 = Math.Clamp((int)MathF.Floor(fi), 0, last);
+            int i1 = Math.Min(i0 + 1, last);
+            float frac = fi - i0;
+            if (reverse)
+            {
+                i0 = last - i0;
+                i1 = last - i1;
+            }
+
+            // 帧统一按目标图标包围盒的中点对齐，避免逐帧各自居中造成的抖动。
+            float ax = cx - target.MidX * scale;
+            float ay = cy - target.MidY * scale;
+            _awIconPaint.Color = color.WithAlpha((byte)(255 * (1f - frac)));
+            DrawMorphFrame(canvas, pair, i0, ax, ay, scale);
+            if (i1 != i0 && frac > 0.02f)
+            {
+                _awIconPaint.Color = color.WithAlpha((byte)(255 * frac));
+                DrawMorphFrame(canvas, pair, i1, ax, ay, scale);
+            }
+        }
+
+        private static AwIcon TierIcon(int tier) => tier switch
+        {
+            1 => _awTier1Icon,
+            2 => _awTier2Icon,
+            3 => _awTier3Icon,
+            _ => _awMutedIcon
+        };
+
+        /// <summary>静止形态：整图标只做一次画布变换，逐子路径描边。</summary>
+        private static void DrawIconStatic(SKCanvas canvas, AwIcon icon, SKColor color,
+            float cx, float cy, float scale)
+        {
+            _awIconPaint.Color = color;
+            canvas.Save();
+            canvas.Translate(cx - icon.MidX * scale, cy - icon.MidY * scale);
+            canvas.Scale(scale);
+            foreach (var part in icon.Parts) canvas.DrawPath(part, _awIconPaint);
+            canvas.Restore();
+        }
+
+        /// <summary>画一帧形变：首次用到时解析该帧路径并缓存。</summary>
+        private static void DrawMorphFrame(SKCanvas canvas, int pair, int frame, float ax, float ay, float scale)
+        {
+            SKPath?[] frames = _awMorphPaths[pair] ??= new SKPath?[AwMorphData.Frames];
+            SKPath path = frames[frame] ??= SKPath.ParseSvgPathData(AwMorphData.ByPair[pair][frame]) ?? new SKPath();
+            DrawSvgPath(canvas, _awIconPaint, ax, ay, path, scale);
+        }
+
+        // 截断结果缓存：稳定态下每帧二分测量纯属浪费，文本与可用宽都没变就复用上次结果。
+        private static string _awFitText = "";
+        private static float _awFitWidth = float.NaN;
+        private static string _awFitResult = "";
+
+        /// <summary>
+        /// 按可用宽截断文案，超长补省略号；结果按「文本 + 可用宽」缓存。
+        /// 感知条字号与字重固定，所以画笔本身不必进缓存键。
+        /// </summary>
+        private static string FitAwarenessText(string text, SKPaint paint, float maxWidth)
+        {
+            if (maxWidth == _awFitWidth && string.Equals(text, _awFitText, StringComparison.Ordinal))
+                return _awFitResult;
+
+            string result;
+            if (maxWidth <= 0f)
+            {
+                result = "";
+            }
+            else if (paint.MeasureText(text) <= maxWidth)
+            {
+                result = text;
+            }
+            else
+            {
+                const string ellipsis = "…";
+                float ellipsisW = paint.MeasureText(ellipsis);
+                int lo = 0, hi = text.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi + 1) / 2;
+                    if (paint.MeasureText(text[..mid]) + ellipsisW <= maxWidth) lo = mid;
+                    else hi = mid - 1;
+                }
+                result = text[..lo] + ellipsis;
+            }
+
+            _awFitText = text;
+            _awFitWidth = maxWidth;
+            _awFitResult = result;
+            return result;
+        }
+
+        /// <summary>感知条宽度口径：图标 + 内容 + 左右留白，与 DrawAwarenessLayer 的布局一致。</summary>
+        public static float GetAwarenessWidth(SystemAwarenessEvent e)
+        {
+            _awTextPaint.Typeface = _semiBoldTypeface;
+            _awTextPaint.TextSize = AW_TEXT_SIZE;
+            float contentW;
+            if (e.Progress >= 0f)
+            {
+                contentW = AW_BAR_W + AW_PCT_GAP + _awTextPaint.MeasureText(AwarenessPercent(e));
+            }
+            else
+            {
+                contentW = _awTextPaint.MeasureText(AwarenessPrimaryText(e));
+            }
+            float w = AW_ICON_LEFT + AW_ICON_BOX + AW_TEXT_GAP + contentW + AW_RIGHT_PAD;
+            return Math.Min(Math.Max(AW_MIN_W, w), IslandWidthCap);
         }
 
     }

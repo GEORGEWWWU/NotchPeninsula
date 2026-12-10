@@ -47,18 +47,88 @@ namespace NotchPeninsula
         private static int _themeMode = 0; // 0=黑, 1=白, 2=跟随系统
         private static long _lastGlassErrorMs = -5000;
 
+        // 「截图隐藏岛」常驻开关：开启后岛体永远不进任何截图/录屏，抓屏线程因此
+        // 无需「临时隐身 28ms + 等 DWM 重合成 + 恢复」这套动作，读屏直接从 ~60ms 降到 ~8ms，
+        // 抓屏刷新也才能真正拉到 0ms（不限速）。默认关，用户主动开启才生效。
+        private static volatile bool _hideIslandFromCapture;
+        // 已确认贴上 WDA_EXCLUDEFROMCAPTURE 的窗口句柄。任何主动撤销隐藏的地方都必须清空它，
+        // 否则缓存会让「切走再切回」时不再重贴，岛体又回到抓屏里。
+        private static IntPtr _captureAffinityHwnd;
+
+        // affinity 切换与「窗口上屏」必须互斥。
+        // SetWindowDisplayAffinity 会让 DWM 重建这个窗口的捕获版本；如果渲染线程此刻正好
+        // 在 UpdateLayeredWindow 提交一整张画布，两者在 DWM 侧撞车，切换的那一帧就丢了 ——
+        // 屏幕上表现为岛体「闪一下」。抓屏线程每秒要切两次，所以这个丢帧会反复出现。
+        // 临界区只包 API 调用本身（不含任何 Sleep），渲染线程最多多等一次切换的耗时。
+        internal static readonly object CaptureAffinityLock = new();
+        public static bool HideIslandFromCapture
+        {
+            get => _hideIslandFromCapture;
+            set
+            {
+                var v = value && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+                if (_hideIslandFromCapture == v) return;
+                _hideIslandFromCapture = v;
+                // 立刻把 affinity 落到窗口：开→常驻隐藏，关→恢复可见。
+                var hwnd = NotchWindow.InstanceHandle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    bool ok;
+                    lock (CaptureAffinityLock)
+                        ok = Win32.SetWindowDisplayAffinity(hwnd, v ? Win32.WDA_EXCLUDEFROMCAPTURE : Win32.WDA_NONE);
+                    _captureAffinityHwnd = ok && v ? hwnd : IntPtr.Zero;
+                    Logger.Info($"[截图隐藏岛] affinity 设置 {v}→{ok} hwnd={hwnd}");
+                }
+                else
+                {
+                    _captureAffinityHwnd = IntPtr.Zero;
+                    Logger.Warn("[截图隐藏岛] hwnd 为空，affinity 未设置");
+                }
+                NotchWindow.RequestAcrylicRebuild();
+            }
+        }
+
         // Older Windows 10 builds interpret EXCLUDEFROMCAPTURE as a black
         // capture region. The legacy eraser handles those builds instead.
         internal static bool SetCaptureHide(bool hide)
         {
+            // 常驻隐藏下 hide=true 仍然真调 API 并把结果回报给调用方：
+            // 抓屏线程靠这个返回值判断「不隐身抓到的那帧能不能当干净背板」。
+            // 一旦 affinity 贴不上（被策略禁止 / 老系统），那帧里岛体还在，
+            // 必须退回临时隐身流程 —— 之前无脑 return true 会让岛体被当成桌面拍进玻璃。
+            // hide=false 绝不能撤掉常驻状态（切材质时才由统一入口恢复可见）。
+            if (_hideIslandFromCapture && IslandLiquidRust)
+            {
+                if (!hide) return true;
+                var persistentHwnd = NotchWindow.InstanceHandle;
+                if (persistentHwnd == IntPtr.Zero) return false;
+                // 抓屏线程每轮都会来问一次。贴成功过就记住房柄直接放行，
+                // 窗口重建后句柄变化会自动重新贴；失败则每轮重试（留给用户/系统状态变化的机会）。
+                if (persistentHwnd == _captureAffinityHwnd) return true;
+                bool pinned;
+                lock (CaptureAffinityLock)
+                    pinned = Win32.SetWindowDisplayAffinity(persistentHwnd, Win32.WDA_EXCLUDEFROMCAPTURE);
+                if (pinned)
+                {
+                    _captureAffinityHwnd = persistentHwnd;
+                    return true;
+                }
+                return false;
+            }
             if (hide && (!IslandGlassFamily || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)))
                 return false;
             var hwnd = NotchWindow.InstanceHandle;
-            return hwnd != IntPtr.Zero && Win32.SetWindowDisplayAffinity(hwnd,
-                hide ? Win32.WDA_EXCLUDEFROMCAPTURE : Win32.WDA_NONE);
+            if (hwnd == IntPtr.Zero) return false;
+            bool ok;
+            lock (CaptureAffinityLock)
+                ok = Win32.SetWindowDisplayAffinity(hwnd, hide ? Win32.WDA_EXCLUDEFROMCAPTURE : Win32.WDA_NONE);
+            return ok;
         }
 
-        internal static void EnsureVisibleInCapture() => SetCaptureHide(false);
+        internal static void EnsureVisibleInCapture()
+        {
+            if (!_hideIslandFromCapture || !IslandLiquidRust) SetCaptureHide(false);
+        }
 
         public static int ThemeMode
         {
@@ -196,6 +266,26 @@ namespace NotchPeninsula
                 _materialIndex = Math.Clamp(value, 0, 4);
                 // 切到玻璃系材质的同时把主题钉死为「自动」（设置页里该控件也随之置灰）。
                 if (IslandGlassFamily) ThemeMode = 2;
+                // 「截图隐藏岛」设置跨材质切换保留；只在重制版下真正生效。
+                // 切走时恢复窗口可见（否则岛体永久不可见但设置页看不到开关），
+                // 切回来时重新应用隐藏，用户无需再点一次。
+                if (!IslandLiquidRust && _hideIslandFromCapture)
+                {
+                    var hwnd = NotchWindow.InstanceHandle;
+                    if (hwnd != IntPtr.Zero)
+                        lock (CaptureAffinityLock) Win32.SetWindowDisplayAffinity(hwnd, Win32.WDA_NONE);
+                    _captureAffinityHwnd = IntPtr.Zero;
+                }
+                else if (IslandLiquidRust && _hideIslandFromCapture)
+                {
+                    var hwnd = NotchWindow.InstanceHandle;
+                    bool pinned;
+                    if (hwnd != IntPtr.Zero)
+                        lock (CaptureAffinityLock)
+                            pinned = Win32.SetWindowDisplayAffinity(hwnd, Win32.WDA_EXCLUDEFROMCAPTURE);
+                    else pinned = false;
+                    if (pinned) _captureAffinityHwnd = hwnd;
+                }
             }
         }
 

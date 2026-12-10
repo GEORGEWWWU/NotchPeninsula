@@ -149,7 +149,12 @@ internal static unsafe class LiquidRustRenderer
                 using var canvas = new SKCanvas(scaled);
                 canvas.Clear(SKColors.Transparent);
                 canvas.DrawBitmap(source, src, new SKRect(0, 0, iw, ih));
-                Marshal.Copy(scaled.GetPixels(), content, 0, content.Length);
+                // 行距比 iw*4 宽时整块拷贝会按 content 长度截断错行，按行搬。
+                int srcRow = scaled.RowBytes;
+                if (srcRow * ih == content.Length) Marshal.Copy(scaled.GetPixels(), content, 0, content.Length);
+                else
+                    for (int y = 0; y < ih; y++)
+                        Marshal.Copy(IntPtr.Add(scaled.GetPixels(), y * srcRow), content, y * iw * 4, iw * 4);
             }
 
             var pipes = GetPipelines(iw, ih);
@@ -197,9 +202,9 @@ internal static unsafe class LiquidRustRenderer
 
                 // 三个小上传缓冲常驻缓存（见 EnsureSmallBuffers），帧间只覆写内容。
                 if (!EnsureSmallBuffers()) { _lastError = D3D12Context.DebugState; return null; }
-                fixed (float* sp = shape) Buffer.MemoryCopy(sp, _shapesMap, 256, 256);
-                fixed (float* gr = group) Buffer.MemoryCopy(gr, _groupsMap, 192, 192);
-                fixed (float* mt = mat) Buffer.MemoryCopy(mt, _matsMap, 576, 576);
+                fixed (float* sp = shape) Buffer.MemoryCopy(sp, _shapesMap, SHAPES_CAP, shape.Length * sizeof(float));
+                fixed (float* gr = group) Buffer.MemoryCopy(gr, _groupsMap, GROUPS_CAP, group.Length * sizeof(float));
+                fixed (float* mt = mat) Buffer.MemoryCopy(mt, _matsMap, MATS_CAP, mat.Length * sizeof(float));
 
                 D3D12Context.CreateSrvBuffer(_shapesBuf, 1, 64, D3D12Context.OffsetSrv(srvCpu, 0));
                 D3D12Context.CreateSrvBuffer(_groupsBuf, 1, 48, D3D12Context.OffsetSrv(srvCpu, 1));
@@ -342,18 +347,27 @@ internal static unsafe class LiquidRustRenderer
     private static IntPtr _shapesBuf, _groupsBuf, _matsBuf;
     private static void* _shapesMap, _groupsMap, _matsMap;
 
+    // 上传缓冲容量（UPLOAD 堆一次建成长期复用）。容量不是结构大小：
+    // 结构分别是 64B（16 floats）/ 48B（12 floats）/ 144B（36 floats），
+    // 缓冲留了 4 倍余量。往映射指针写的字节数可以用容量，
+    // 但从托管数组读的字节数只能用数组自身长度 —— 用容量等于越界读托管堆，
+    // GC 段边界或数组正好收尾时就 AccessViolation（Memmove），即此前的偶发闪退。
+    private const uint SHAPES_CAP = 256;
+    private const uint GROUPS_CAP = 192;
+    private const uint MATS_CAP = 576;
+
     private static bool EnsureSmallBuffers()
     {
         if (_shapesBuf != IntPtr.Zero && _smallBufGen == D3D12Context.Generation)
-            return D3D12Context.ValidateMapped(_shapesMap, 256)
-                && D3D12Context.ValidateMapped(_groupsMap, 192)
-                && D3D12Context.ValidateMapped(_matsMap, 576);
+            return D3D12Context.ValidateMapped(_shapesMap, SHAPES_CAP)
+                && D3D12Context.ValidateMapped(_groupsMap, GROUPS_CAP)
+                && D3D12Context.ValidateMapped(_matsMap, MATS_CAP);
 
         ReleaseSmallBuffers();
         void* m1 = null, m2 = null, m3 = null;
-        _shapesBuf = D3D12Context.CreateUploadBuffer(256, &m1);
-        _groupsBuf = D3D12Context.CreateUploadBuffer(192, &m2);
-        _matsBuf = D3D12Context.CreateUploadBuffer(576, &m3);
+        _shapesBuf = D3D12Context.CreateUploadBuffer(SHAPES_CAP, &m1);
+        _groupsBuf = D3D12Context.CreateUploadBuffer(GROUPS_CAP, &m2);
+        _matsBuf = D3D12Context.CreateUploadBuffer(MATS_CAP, &m3);
         _shapesMap = m1; _groupsMap = m2; _matsMap = m3;
         bool ok = _shapesBuf != IntPtr.Zero && _groupsBuf != IntPtr.Zero && _matsBuf != IntPtr.Zero;
         _smallBufGen = ok ? D3D12Context.Generation : -1;

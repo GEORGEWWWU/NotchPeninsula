@@ -47,8 +47,9 @@ namespace NotchPeninsula
 
         public const int ParamCount = 11;
 
-        // 抓屏刷新间隔（ms）：越短越跟手，代价是更频繁地读屏幕
-        private static readonly int[] CaptureMsTable = { 1000, 500, 250, 160, 60 };
+        // 抓屏刷新间隔（ms）：越短越跟手，代价是更频繁地读屏幕。
+        // 0 = 不限速（DXGI 下按 10ms 检查节拍跑满；配合「截图隐藏岛」常驻开关免去隐身等待才有意义）。
+        private static readonly int[] CaptureMsTable = { 1000, 500, 250, 160, 0 };
 
         /// <summary>后台抓屏线程的刷新节拍（ms）。</summary>
         public static int RefreshMs => CaptureMsTable[_levels[P_CaptureHz]];
@@ -72,7 +73,7 @@ namespace NotchPeninsula
             switch (index)
             {
                 case P_Blur: return ["无", "2", "4", "6", "10"];
-                case P_CaptureHz: return ["1s", "0.5s", "250ms", "160ms", "60ms"];
+                case P_CaptureHz: return ["1s", "0.5s", "250ms", "160ms", "0ms"];
                 case P_Zoom: return ["1.0x", "1.08x", "1.18x", "1.32x", "1.5x"];
                 default: return ["最低", "偏低", "标准", "偏高", "最高"];
             }
@@ -83,6 +84,8 @@ namespace NotchPeninsula
 
         // 默认每项取中档，倍率取 1.0x。
         private static readonly int[] _levels = { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0 };
+
+        public static int GetLevel(int index) => index >= 0 && index < ParamCount ? _levels[index] : 0;
 
         public static void SetLevel(int index, int value)
         {

@@ -726,6 +726,9 @@ namespace NotchPeninsula
 
         public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(4);
 
+        /// <summary>非 null = 系统感知事件条（专用绘制，不展示通知头像/按钮）。</summary>
+        public SystemAwarenessEvent? Awareness { get; set; }
+
         public Action? OnClick { get; set; }
 
         /// <summary>
