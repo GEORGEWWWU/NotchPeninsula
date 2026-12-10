@@ -90,7 +90,10 @@ namespace NotchPeninsula
             {
                 int level = GlassLevelAt(_draggedGlassParam, x);
                 _hoveredGlassParamLevel = level;
-                if (GlassMaterial.GetLevel(_draggedGlassParam) != level)
+                // 必须走 IslandGlassParams（按当前材质转发到 Rust / 旧玻璃参数组）：
+                // 直接读 GlassMaterial 对第 9 根「抓屏刷新」（Rust 专有索引）会越界抛异常，
+                // 拖动因此整段失效 —— 表现就是松手后滑轨弹回原档（0ms）。
+                if (IslandGlassParams.GetLevel(_draggedGlassParam) != level)
                 {
                     ApplyGlassLevel(_draggedGlassParam, level);
                     Render();
@@ -131,6 +134,7 @@ namespace NotchPeninsula
             bool newHoveredGlassReset = false;
             bool immersiveHovered = false;
             bool rhythmHovered = false;
+            bool hideCaptureHovered = false;
             int newHoverMinus = -1, newHoverPlus = -1, newHoverReset = -1;
             int newHoveredMediaSlider = -1;
             bool newHoveredMediaPersReset = false;
@@ -146,6 +150,7 @@ namespace NotchPeninsula
                 newPersonalizeDropdown = HitDropdownTrigger(x, y);
                 immersiveHovered = HitImmersiveToggle(x, y);
                 rhythmHovered = HitRhythmToggle(x, y);
+                hideCaptureHovered = HitHideCaptureToggle(x, y);
                 newHoveredGlassParam = HitGlassTrack(x, y);
                 if (newHoveredGlassParam >= 0)
                     newHoveredGlassParamLevel = GlassLevelAt(newHoveredGlassParam, x);
@@ -203,6 +208,7 @@ namespace NotchPeninsula
             bool newSilentMediaHovered = false;   // 静默页「媒体」卡
             bool newToggleHovered = false;
             bool newToastToggleHovered = false;
+            bool newAwarenessToggleHovered = false;
             bool newTopmostToggleHovered = false;
             bool newMediaToggleHovered = false;
             bool newMediaLiveToggleHovered = false;   // 「使用实况窗展示媒体」
@@ -277,6 +283,13 @@ namespace NotchPeninsula
                 if (x >= WIDTH - 80 && x <= WIDTH - 30
                     && y >= TITLE_BAR_HEIGHT + TOAST_TOGGLE_ROW_Y && y <= TITLE_BAR_HEIGHT + TOAST_TOGGLE_ROW_Y + TOGGLE_TRACK_H)
                     newToastToggleHovered = true;
+
+                // 系统感知通知开关（通知卡下方附加卡）
+                if (!Renderer.SilentActive
+                    && x >= WIDTH - 80 && x <= WIDTH - 30
+                    && y >= TITLE_BAR_HEIGHT + AWARENESS_CARD_Y + ROW_ANCHOR_Y - TOGGLE_TRACK_H / 2f
+                    && y <= TITLE_BAR_HEIGHT + AWARENESS_CARD_Y + ROW_ANCHOR_Y + TOGGLE_TRACK_H / 2f)
+                    newAwarenessToggleHovered = true;
 
                 // 系统消息通知卡第 2 行：消息通知内容下拉
                 if (!_toastModeDropdownOpen
@@ -870,7 +883,8 @@ namespace NotchPeninsula
 
             if (newMinHovered != _minHovered || newCloseHovered != _closeHovered ||
                 newHoveredTab != _hoveredTab || newToggleHovered != _toggleHovered ||
-                newToastToggleHovered != _toastToggleHovered || newTopmostToggleHovered != _topmostToggleHovered ||
+                newToastToggleHovered != _toastToggleHovered || newAwarenessToggleHovered != _awarenessToggleHovered ||
+                newTopmostToggleHovered != _topmostToggleHovered ||
                 newMediaToggleHovered != _mediaToggleHovered || newMediaLiveToggleHovered != _mediaLiveToggleHovered || newAutoHideToggleHovered != _autoHideToggleHovered ||
                 newFocusHideToggleHovered != _focusHideToggleHovered ||
                 newPauseHideToggleHovered != _pauseHideToggleHovered ||
@@ -910,6 +924,7 @@ namespace NotchPeninsula
                 newHoveredGlassReset != _hoveredGlassReset ||
                 immersiveHovered != _immersiveToggleHovered ||
                 rhythmHovered != _rhythmToggleHovered ||
+                hideCaptureHovered != _hideCaptureToggleHovered ||
                 newHoveredMediaSlider != _hoveredMediaSlider ||
                 newHoveredMediaPersReset != _hoveredMediaPersReset ||
                 newHoveredSpectrumSlider != _hoveredSpectrumSlider ||
@@ -970,6 +985,7 @@ namespace NotchPeninsula
                 _minHovered = newMinHovered; _closeHovered = newCloseHovered;
                 _hoveredTab = newHoveredTab; _toggleHovered = newToggleHovered;
                 _toastToggleHovered = newToastToggleHovered;
+                _awarenessToggleHovered = newAwarenessToggleHovered;
                 _mediaToggleHovered = newMediaToggleHovered; _mediaLiveToggleHovered = newMediaLiveToggleHovered; _autoHideToggleHovered = newAutoHideToggleHovered;
                 _focusHideToggleHovered = newFocusHideToggleHovered;
                 _pauseHideToggleHovered = newPauseHideToggleHovered;
@@ -1012,6 +1028,7 @@ namespace NotchPeninsula
                 _hoveredGlassReset = newHoveredGlassReset;
                 _immersiveToggleHovered = immersiveHovered;
                 _rhythmToggleHovered = rhythmHovered;
+                _hideCaptureToggleHovered = hideCaptureHovered;
                 _hoveredMediaSlider = newHoveredMediaSlider;
                 _hoveredMediaPersReset = newHoveredMediaPersReset;
                 _hoveredSpectrumSlider = newHoveredSpectrumSlider;

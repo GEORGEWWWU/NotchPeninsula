@@ -101,19 +101,32 @@ namespace NotchPeninsula
         }
 
         private const float THEME_CARD_Y = CARD_TOP_Y;
-        private const float THEME_CARD_H = 112f;
-        private const float IMMERSIVE_CARD_Y = THEME_CARD_Y + THEME_CARD_H + CARD_GAP;
+        // 卡片高度按行数走：两行（主题配色 + 背景材质）112；重制版多一行「截图隐藏岛」，
+        // 这一行副标题基线在卡内 +146.5，卡底必须再留出呼吸量，否则文字压在卡片下边缘上。
+        private const float THEME_CARD_BASE_H = 112f;
+        private const float THEME_CARD_HIDE_CAP_H = 163f;
+        private static float ThemeCardH => ShowHideCaptureToggle ? THEME_CARD_HIDE_CAP_H : THEME_CARD_BASE_H;
+        private static float IMMERSIVE_CARD_Y => THEME_CARD_Y + ThemeCardH + CARD_GAP;
         // 两行开关卡：第一行 62 的卡位，第二行上提 16（用户定稿「不要那么多空隙」）。
         // 卡底仍按第二行自己的行高收（RHYTHM_ROW_Y + TOGGLE_CARD_H），后面卡片整体上移。
         private const float RHYTHM_ROW_DY = 46f;
-        private const float RHYTHM_ROW_Y = IMMERSIVE_CARD_Y + RHYTHM_ROW_DY;
-        private const float OPACITY_CARD_Y = RHYTHM_ROW_Y + TOGGLE_CARD_H + CARD_GAP;
+        private static float RHYTHM_ROW_Y => IMMERSIVE_CARD_Y + RHYTHM_ROW_DY;
+        private static float OPACITY_CARD_Y => RHYTHM_ROW_Y + TOGGLE_CARD_H + CARD_GAP;
 
         private bool _immersiveToggleHovered;
         private bool _rhythmToggleHovered;
+        private bool _hideCaptureToggleHovered;
+
+        // 「截图隐藏岛」开关：仅液态玻璃重制版显示，位于背景材质卡片内。
+        // 行顶取 101：标题基线 = 101 + 25.5 = 126.5，与上一行副标题（96）的间距
+        // 刚好等于「主题副标题 46 → 材质标题 76」那一档，肉眼上三行是等距的。
+        private const float HIDE_CAPTURE_ROW_DY = 101f;
+        private static bool ShowHideCaptureToggle => Renderer.IslandLiquidRust;
 
         private bool HitImmersiveToggle(int x, int y) => HitMediaBackgroundToggle(x, y, IMMERSIVE_CARD_Y);
         private bool HitRhythmToggle(int x, int y) => HitMediaBackgroundToggle(x, y, RHYTHM_ROW_Y);
+        private bool HitHideCaptureToggle(int x, int y)
+            => ShowHideCaptureToggle && HitMediaBackgroundToggle(x, y, THEME_CARD_Y + HIDE_CAPTURE_ROW_DY);
 
         private bool HitMediaBackgroundToggle(int x, int y, float rowY)
         {
@@ -209,8 +222,12 @@ namespace NotchPeninsula
         private const int GlassColumnCount = 2;
         private float GLASS_COL_W =>
             (WIDTH - CONTENT_TEXT_RM - RightColumnText - GLASS_COL_GAP) / GlassColumnCount;
-        private const float GLASS_LABEL_W = 38f;
-        private const float GLASS_VALUE_W = 52f;
+        // 标签列宽按最长标签定：「抓屏刷新」四个字放在 38px 里会直接压到滑轨上，
+        // 56 才放得下（滑轨相应右移、变短，九根仍等长）。
+        private const float GLASS_LABEL_W = 56f;
+        // 数值列只需容纳「标准 / 0ms」这类 2~3 个字符，52 会白占掉滑轨长度；
+        // 44 够用，省下的 8px 还给滑轨（标签列加宽后滑轨整体变短，这里补回来一些）。
+        private const float GLASS_VALUE_W = 44f;
         private const float GLASS_TRACK_HIT_PAD = 6f;
 
         private SKRect GlassTrackBounds(int index)

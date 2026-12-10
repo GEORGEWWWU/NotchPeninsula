@@ -32,7 +32,10 @@ internal static class GlassMaterial
         LiquidGlass.SetLevel(LiquidGlass.P_Thickness, GetLevel(Thickness));
         LiquidGlass.SetLevel(LiquidGlass.P_Frost, GetLevel(Tint));
         LiquidGlass.SetLevel(LiquidGlass.P_Refraction, GetLevel(Refraction));
-        LiquidGlass.SetLevel(LiquidGlass.P_CaptureHz, GetLevel(CaptureRate));
+        // 抓屏节拍是两套材质共用的同一根滑轨：重制版下由 LiquidRustMaterial 直接持有，
+        // 这里再按旧玻璃的档位回写会把用户刚调的刷新率覆盖掉（表现就是滑轨自动弹回 0ms）。
+        if (!Renderer.IslandLiquidRust)
+            LiquidGlass.SetLevel(LiquidGlass.P_CaptureHz, GetLevel(CaptureRate));
     }
 
     internal static volatile bool BackdropReady;

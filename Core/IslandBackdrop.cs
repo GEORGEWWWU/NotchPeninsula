@@ -116,6 +116,11 @@ namespace NotchPeninsula
         // 抓成功才清除；_forceCapMs 是有效期（防抓屏持续失败时热循环）。
         private static volatile bool _forceCap;
         private static long _forceCapMs;
+        // 「截图隐藏岛」常驻隐藏：affinity 是否已确认生效（上一轮）、是否需要在贴上的那一轮
+        // 丢掉仍含岛体的旧帧、以及贴不上时的告警节流。
+        private static bool _persistentLiveBefore;
+        private static bool _skipBackdropOnce;
+        private static long _persistentFailLogMs;
         private static volatile bool _expire;
 
         // ---- 后台线程独占 ----
@@ -167,7 +172,9 @@ namespace NotchPeninsula
             {
                 if (!_glass) return RefreshMs;
                 int gap = LiquidGlass.RefreshMs;
-                // GDI 回读一次要 20ms，节拍低于 60ms 就是纯空转；DXGI 超时是等待，不耗 CPU。
+                // 0ms 档（不限速）：DXGI 下交给 10ms 检查节拍（超时是空查询，不耗 CPU）；
+                // GDI 回读一次要 20ms，仍垫 60ms 下限，否则纯空转。
+                if (gap == 0) return DxgiLive ? 0 : 60;
                 return gap < 60 ? 60 : gap;
             }
         }
@@ -179,9 +186,20 @@ namespace NotchPeninsula
 
         // DXGI 的检查节拍：AcquireNextFrame(timeout=0) 报"无新帧"是立即返回的空查询，
         // 一次几十微秒（100 次/秒 ≈ 0.5% 单核），跟 GDI 全屏回读不是一个量级。
-        // 按 10ms 一轮问，
-        // 桌面一变最多 10ms 就被发现 —— 这是背景跟手度的下限。
         private const int DxgiCheckMs = 10;
+
+        /// <summary>
+        /// DXGI 下实际的问询节拍：「抓屏刷新」选 0ms（不限速）时压到 2ms —— 桌面一变最多 2ms
+        /// 就被发现，这才是"跟手"的下限；其余档仍按 10ms 问，抓不抓由档位闸门把关。
+        /// </summary>
+        private static int DxgiPollMs
+        {
+            get
+            {
+                if (!_glass) return DxgiCheckMs;
+                return LiquidGlass.RefreshMs == 0 ? 2 : DxgiCheckMs;
+            }
+        }
 
         /// <summary>DXGI 是否真的在出帧（决定检查节拍：出帧就 10ms 问一次，不出帧就按 GDI 的档位）。</summary>
         private static bool DxgiLive => DxgiBackdrop.Available && DxgiBackdrop.HasProduced && !_dxgiUnreliable;
@@ -368,7 +386,10 @@ namespace NotchPeninsula
 
 
         // ---- 交给渲染线程的成品（交换后由渲染线程释放）----
-        internal sealed record CapturedFrame(SKImage Image, int X, int Y, float Scale, int Version, bool Glass);
+        // PublishMs：抓屏线程交付这张背板的时刻。渲染线程用它算「背板可用 → 真正上屏」
+        // 的排队延迟（见 NoteShownOnScreen），这是判断"跟不跟手"的量化依据。
+        internal sealed record CapturedFrame(
+            SKImage Image, int X, int Y, float Scale, int Version, bool Glass, long PublishMs = 0);
         private static CapturedFrame? _pending;
 
         public static void Expire()
@@ -465,6 +486,15 @@ namespace NotchPeninsula
             CapFailDisabled => "已停用",
             _ => "未知"
         };
+
+        /// <summary>affinity 贴不上时的告警（5 秒最多一条）。</summary>
+        private static void WarnPersistentAffinityFail(long nowMs)
+        {
+            if (nowMs - _persistentFailLogMs < 5000) return;
+            _persistentFailLogMs = nowMs;
+            Warn("[截图隐藏岛] SetWindowDisplayAffinity 贴不上，本轮退回临时隐身；"
+                + "岛体仍可能进入玻璃背景");
+        }
 
         private static bool Fail(int stage, string extra = "")
         {
@@ -566,9 +596,12 @@ namespace NotchPeninsula
             bool idle = false;
             while (_run)
             {
-                // 等待上限 = 检查节拍（DXGI 10ms / GDI 80ms）：醒得勤只是去问一句"有新帧吗"，
-                // 真正抓不抓仍由下面的 checkGap 把关，不会因为醒得勤就抓得勤。
-                _work.WaitOne(idle ? Timeout.Infinite : Math.Min(CaptureGap, DxgiLive ? DxgiCheckMs : MinCaptureMs));
+                // 等待上限 = 检查节拍（DXGI 2~10ms / GDI 80ms）：醒得勤只是去问一句"有新帧吗"，
+                // 真正抓不抓仍由下面的 minGap 把关，不会因为醒得勤就抓得勤。
+                // 下限 1ms：0ms 档下 CaptureGap 是 0，WaitOne(0) 会变成忙轮询把一个核烧满。
+                int waitMs = DxgiLive ? DxgiPollMs : Math.Min(CaptureGap, MinCaptureMs);
+                if (waitMs < 1) waitMs = 1;
+                _work.WaitOne(idle ? Timeout.Infinite : waitMs);
                 if (!_run) break;
 
                 if (_expire)
@@ -611,7 +644,10 @@ namespace NotchPeninsula
                 // GDI 模式下直接用用户「刷新」档（最低 60ms）当硬间隔：
                 // 80ms 那道闸门是给"动画催抓"准备的，现在动画期间有 _dirty + 150ms 节流兜着，
                 // 再卡一道 80 只会让背景更慢。
-                int minGap = DxgiLive ? DxgiCheckMs : gap;
+                // 两次真正抓屏之间的硬间隔。DXGI 下也尊重用户档位：
+                // 0ms（不限速）只受问询节拍约束，其余档按档位限流 —— 之前这里恒取 10ms，
+                // 用户调 250ms / 160ms 完全不生效，看起来就像"永远都是 0ms"。
+                int minGap = DxgiLive ? Math.Max(gap, DxgiPollMs) : gap;
                 if (now - _lastMs < minGap && !force) continue;
 
                 // 岛体还在变形：环带采样点跟着动，比出来必然全是"变了"。
@@ -623,7 +659,7 @@ namespace NotchPeninsula
                 // DXGI 的「无新帧」是立即返回的空查询，几乎零成本 —— 按 DxgiCheckMs 一直问即可，
                 // 桌面一变最多 10ms 就被发现，完全不用等用户设的「刷新」档。
                 // GDI 每次回读要 20ms，必须老老实实按 gap 限流。
-                int checkGap = DxgiLive ? DxgiCheckMs : gap;
+                int checkGap = minGap;
                 if (!_dirty && now - _lastMs < checkGap) continue;
                 _dirty = false;
 
@@ -687,7 +723,13 @@ namespace NotchPeninsula
                 + $" · mask=({_maskSx0:F0},{_maskSy0:F0})-({_maskSx1:F0},{_maskSy1:F0})"
                 + $" · scale={_scale:F2} alive={_contentAlive}"
                 + $" · 隐含身={_statHiddenGrab} 次 / 环带未变={_statRingSkip} 次 / 节流推迟={_statHideThrottled} 次"
-                + $" / 隐身后无帧={_statHideMiss} 次"
+                + $" / 隐身后无帧={_statHideMiss} 次 / 拦截含岛体帧={_statIslandInFrame} 次"
+                + (_timCount > 0
+                    ? $" · 耗时(产帧{_timCount}张均值ms): 总={_timSumTotal / _timCount} 读屏={_timSumGrab / _timCount} 隐身={_timSumHide / _timCount} 擦除={_timSumErase / _timCount} 成像={_timSumImage / _timCount}"
+                    : "")
+                + (_shownCount > 0
+                    ? $" · 上屏延迟ms: 均={_shownSumMs / _shownCount} 峰={_shownMaxMs}（{_shownCount} 帧）"
+                    : "")
                 + dxgi;
             // 静止桌面本来就不该更新：只要发生过"环带未变"的主动跳过，就不是故障
             if ((_statOk == 0 && _statRingSkip == 0) || (stuckMs > 6000 && _statRingSkip == 0))
@@ -696,7 +738,23 @@ namespace NotchPeninsula
                 Info(head);
 
             _statOk = 0; _statFail = 0; _statSkipOnly = 0; _statHiddenGrab = 0; _statRingSkip = 0;
-            _statHideThrottled = 0; _statHideMiss = 0; _diagMs = now;
+            _statHideThrottled = 0; _statHideMiss = 0; _statIslandInFrame = 0; _diagMs = now;
+            _timSumTotal = _timSumGrab = _timSumHide = _timSumErase = _timSumImage = 0; _timCount = 0;
+            _shownSumMs = 0; _shownMaxMs = 0; _shownCount = 0;
+        }
+
+        // 「背板可用 → 真正上屏」的排队延迟。渲染线程每次把一张新背板画上屏就回报一次，
+        // 这一项大说明瓶颈在渲染排程（而不是抓屏），是判断"跟不跟手"的直接指标。
+        private static long _shownSumMs, _shownMaxMs;
+        private static int _shownCount;
+
+        internal static void NoteShownOnScreen(long publishMs)
+        {
+            long d = Environment.TickCount64 - publishMs;
+            if (d < 0 || d > 2000) return;
+            _shownSumMs += d;
+            if (d > _shownMaxMs) _shownMaxMs = d;
+            _shownCount++;
         }
 
         // 抓屏失败原因（节流 5s 一条）：没有这一行，"玻璃背景是假的"这件事在日志里查不到根因 ——
@@ -746,22 +804,34 @@ namespace NotchPeninsula
         // 隐身后仍拿不到干净帧、只能放弃本轮 的次数（见 Capture 的 ②）
         private static int _statHideMiss;
 
+        // 隐身后抓到的帧仍含岛体（遮罩指纹与不隐身那帧几乎相同）而被拦下的次数。
+        // 这个数一旦持续增长，就说明 DWM 没能及时把岛体排除，玻璃会出现岛体重影。
+        private static int _statIslandInFrame;
+
         // 连续几次「隐身后 DXGI 给不出新帧」；到 3 次就跳过 DXGI 直奔 GDI
         private static int _hideDxgiMissStreak;
 
         // 临时隐身要持续多久：DWM 至少合成一次才把"岛体已排除"写进捕获缓冲。
-        // 60Hz 下一帧 16.7ms，28ms 覆盖 1~2 次合成；屏幕上看不出任何变化（WDA 只影响捕获）。
-        private const int TransientHideMs = 28;
+        // 60Hz 下一帧 16.7ms；8ms 是「最快追帧」档：多数情况下 DWM 已合成，
+        // 拿不到时下面还有二次 Grab + GDI 兜底，不会退化成平均色。
+        private const int TransientHideMs = 8;
 
-        // 两次「隐身抓」之间的最小间隔：视频播放、滚动这类连续变化会让每个检查周期都判定"变了"，
-        // 没有这道闸门就会变成长期隐身 —— 那时候截图是真的拍不到岛了。
-        // 90ms 一次、每次 28ms，隐身时间占比约 31%：静止桌面 0%，连续变化时截图仍有约 2/3 命中率。
-        private const int MinHideGrabMs = 90;
+        // 两次「隐身抓」之间的最小间隔。设为 0 = 连续变化时不节流，刷新最快。
+        // 常驻隐藏模式下整段被跳过，不受此值影响。
+        private const int MinHideGrabMs = 0;
 
         private static long _lastHideGrabMs;
 
         // 体检用：因为节流而推迟的隐身抓次数
         private static int _statHideThrottled;
+
+        // ── 抓屏耗时分段采样（仅 glass 模式、仅成功产出帧时累加；抓屏线程独占）──
+        // 用途：量化「提升抓屏刷新速度」的瓶颈到底在屏幕读取、隐身等待还是 CPU 后处理，
+        // 避免再靠猜去调节流常量。DiagTick 每 10s 输出均值后清零。
+        private static long _timSumTotal, _timSumGrab, _timSumHide, _timSumErase, _timSumImage;
+        private static int _timCount;
+        private static long TimNow() => Stopwatch.GetTimestamp();
+        private static int TimMs(long from) => (int)((TimNow() - from) * 1000 / Stopwatch.Frequency);
 
         // 「DXGI 说有新帧、但岛体外那一圈没变」连击几次就无条件隐身抓：
         // 变化很可能全落在岛体正下方（窗口刚好被它盖住后消失/出现），这种情况下环带永远看不出，
@@ -849,6 +919,8 @@ namespace NotchPeninsula
 
         private static bool Capture()
         {
+            long tTotal = TimNow();
+            long tGrabTotal = 0, tHide = 0, tErase = 0, tImage = 0;
             bool glassMode = _glass;
             if (!IsCaptureAllowed(glassMode)) return false;
             int w = _tw, h = _th, x = _tx, y = _ty;
@@ -985,13 +1057,42 @@ namespace NotchPeninsula
                 return true;
             }
 
+            bool hidNow = false;
+            bool nvidiaCaptureCompatibility = false;
+            // 常驻隐藏下岛体永远不进捕获：无需隐身节流、无需等 DWM 重合成，
+            // 第①步抓到的就是干净桌面。这是 0ms 刷新能成立的前提。
+            // 但「开关开着」不等于「affinity 真的贴上了」（策略禁止 / 老系统 / 窗口刚重建），
+            // 所以这里问一次真实结果：贴不上时第①步那帧里岛体还在，不能当干净背板用，
+            // 必须退回下面的临时隐身流程 —— 否则岛体自身会被拍进玻璃。
+            bool persistentHide = false;
+            if (glassMode && Renderer.HideIslandFromCapture && Renderer.IslandLiquidRust)
+            {
+                persistentHide = Renderer.SetCaptureHide(true);
+                if (!persistentHide) WarnPersistentAffinityFail(Environment.TickCount64);
+                // affinity 从「没贴上」变成「贴上」的那一轮，手里握的还是上一帧合成结果（含岛体）：
+                // 丢一轮背板，等下一帧真正不含岛体的画面。只在状态切换时发生一次。
+                else if (!_persistentLiveBefore) _skipBackdropOnce = true;
+            }
+            _persistentLiveBefore = persistentHide;
+            if (persistentHide && _skipBackdropOnce)
+            {
+                _skipBackdropOnce = false;
+                _statHideMiss++;
+                return false;
+            }
+            if (!persistentHide) _skipBackdropOnce = false;
+
             // ── ① 先按「不隐身」抓一帧 ──
             // 这一帧里岛体还在，绝不能当背板发布（那就是双灵动岛 / 错位重影）。
             // 它唯一的用途是回答一个问题：岛体周围那圈桌面，变了没有？
-            if (!GrabOnce()) return false;
+            long tG0 = TimNow();
+            bool grab0 = GrabOnce();
+            tGrabTotal += TimMs(tG0);
+            if (!grab0) return false;
+            // 记下「岛体肯定在」的那一帧的遮罩区指纹，作为第②步的对照基准。
+            if (glassMode && !persistentHide)
+                SampleMaskSignature(sw, sh, mx0, my0, mx1, my1, _maskSigBefore);
 
-            bool hidNow = false;
-            bool nvidiaCaptureCompatibility = false;
             if (glassMode)
             {
                 long nowMs = Environment.TickCount64;
@@ -1027,70 +1128,106 @@ namespace NotchPeninsula
                     }
                 }
 
-                // 连续变化（视频、滚动）时节流：每 MinHideGrabMs 才隐一次身，否则截图就真拍不到岛了。
-                // 被挡住的这轮不动环带基准 —— 下一轮还会判"变了"，闸门一过立刻抓。
-                // 强制抓（详情页开关的 600ms 窗口）不受此限：一次额外的隐身换玻璃全程连续，值得。
+                // 隐身抓节流闸门：MinHideGrabMs = 0 时形同虚设，保留此结构仅为将来可调。
+                // 注意被挡住的这轮不动环带基准 —— 下一轮还会判"变了"，闸门一过立刻抓。
                 bool forceNow = _forceCap && nowMs - _forceCapMs < 600;
-                if (nowMs - _lastHideGrabMs < MinHideGrabMs && !forceNow)
+                if (nowMs - _lastHideGrabMs < MinHideGrabMs && !forceNow && !persistentHide)
                 {
                     _statHideThrottled++;
                     return false;
                 }
                 _lastHideGrabMs = nowMs;
 
-                // ── ② 桌面变了才临时隐身，等 DWM 重新合成一帧再读 ──
-                // 隐身只持续这几十毫秒，屏幕上没有任何变化（WDA 只影响捕获，不影响显示）。
-                // 亲和性没贴上就别跳过擦除 —— 那帧里岛体还在，直接发布就是双灵动岛
+                // ── ② 桌面变了就临时隐身，等 DWM 重新合成一帧再读 ──
+                // 隐身只持续几毫秒：WDA 只影响捕获，不影响显示，屏幕上岛体照常可见。
+                // 亲和性没贴上就别跳过擦除 —— 那帧里岛体还在，直接发布就是双灵动岛。
                 nvidiaCaptureCompatibility = UseNvidiaCaptureCompatibility(nowMs);
-                bool hideApplied = !nvidiaCaptureCompatibility && Renderer.SetCaptureHide(true);
+                long tHideStart = TimNow();
+                bool hideApplied = persistentHide
+                    || (!nvidiaCaptureCompatibility && Renderer.SetCaptureHide(true));
                 try
                 {
                     if (hideApplied)
                     {
-                        // DWM 要重新合成一帧才会把「岛体已排除」写进捕获缓冲。
-                        // 只等一次就要求 DXGI 给出新帧，在 60Hz 上余量太小：
-                        // 拿不到时 _pBits 里还是第①步那帧"含岛体"的画面 ——
-                        // 那条路走下去就是擦除填色，玻璃直接退回一块平均色（"真实背景没了"）。
-                        // 连续几次隐身后 DXGI 都给不出新帧（DWM 不为亲和性变化重新合成）→
-                        // 之后直奔 GDI，省掉每轮几十毫秒的空等。
-                        bool got = false;
-                        if (_hideDxgiMissStreak < 3)
+                        if (persistentHide)
                         {
-                            for (int attempt = 0; attempt < 2 && !got; attempt++)
+                            // 常驻隐藏：第①步 GrabOnce 抓到的已是干净桌面（岛体被 affinity 排除），
+                            // 无需 Sleep 等 DWM、无需第二次抓、无需 GDI 兜底 —— 这是 0ms 的核心。
+                            SampleRing(sw, sh, mx0, my0, mx1, my1, _ringNow);
+                            Array.Copy(_ringNow, _ringPrev, _ringNow.Length);
+                            _ringValid = true;
+                            _suspicious = 0;
+                            _statHiddenGrab++;
+                            hidNow = true;
+                        }
+                        else
+                        {
+                            // DWM 要重新合成一帧才会把「岛体已排除」写进捕获缓冲。
+                            // 只等一次就要求 DXGI 给出新帧，在 60Hz 上余量太小：
+                            // 拿不到时 _pBits 里还是第①步那帧"含岛体"的画面 ——
+                            // 那条路走下去就是擦除填色，玻璃直接退回一块平均色（"真实背景没了"）。
+                            // 连续几次隐身后 DXGI 都给不出新帧（DWM 不为亲和性变化重新合成）→
+                            // 之后直奔 GDI，省掉每轮几十毫秒的空等。
+                            bool got = false;
+                            if (_hideDxgiMissStreak < 3)
                             {
-                                Thread.Sleep(attempt == 0 ? TransientHideMs : 14);
-                                got = GrabOnce();
+                                for (int attempt = 0; attempt < 2 && !got; attempt++)
+                                {
+                                    Thread.Sleep(attempt == 0 ? TransientHideMs : 14);
+                                    got = GrabOnce();
+                                }
+                                if (got) _hideDxgiMissStreak = 0;
+                                else _hideDxgiMissStreak++;
                             }
-                            if (got) _hideDxgiMissStreak = 0;
-                            else _hideDxgiMissStreak++;
+
+                            // 还不给：用 GDI 直接读一次屏幕。它读的是当前状态（岛体已隐身），
+                            // 一定能拿到真实桌面；20ms 的代价远小于"退回平均色"。
+                            if (!got) got = GrabOnce(gdiOnly: true);
+
+                            if (!got)
+                            {
+                                // 这一轮实在拿不到干净帧（DWM 没重合成 / 会话刚重置）：
+                                // **直接放弃**，沿用上一张真实桌面背板。
+                                // 绝不能退回「不隐身 + 擦除」—— 那会让玻璃变成平滑色块。
+                                _statHideMiss++;
+                                return false;
+                            }
+
+                            // 拿到"新帧"不等于"岛体已被排除"：affinity 刚贴上时 DWM 可能先吐出
+                            // 一帧早就在队列里的旧画面（仍含岛体）。这类帧发布出去，玻璃里就会
+                            // 浮出岛体本身（用户看到的"隔几秒闪一下 / 堆叠"）。
+                            // 用遮罩区指纹与第①步（确定含岛体）比对：几乎相同 = 岛体还在。
+                            SampleMaskSignature(sw, sh, mx0, my0, mx1, my1, _maskSigAfter);
+                            if (MaskSignatureDelta() < 6)
+                            {
+                                Thread.Sleep(TransientHideMs);
+                                if (!GrabOnce()) { _statHideMiss++; return false; }
+                                SampleMaskSignature(sw, sh, mx0, my0, mx1, my1, _maskSigAfter);
+                                if (MaskSignatureDelta() < 6)
+                                {
+                                    // 两次都还是含岛体的画面：宁可这轮不更新背板，
+                                    // 也不能把岛体拍进玻璃。下一轮再试（桌面还在变的话 30ms 后就重来）。
+                                    _statIslandInFrame++;
+                                    _statHideMiss++;
+                                    return false;
+                                }
+                            }
+
+                            SampleRing(sw, sh, mx0, my0, mx1, my1, _ringNow);
+                            Array.Copy(_ringNow, _ringPrev, _ringNow.Length);
+                            _ringValid = true;
+                            _suspicious = 0;
+                            _statHiddenGrab++;
+                            hidNow = true;
                         }
-
-                        // 还不给：用 GDI 直接读一次屏幕。它读的是当前状态（岛体已隐身），
-                        // 一定能拿到真实桌面；20ms 的代价远小于"退回平均色"。
-                        if (!got) got = GrabOnce(gdiOnly: true);
-
-                        if (!got)
-                        {
-                            // 这一轮实在拿不到干净帧（DWM 没重合成 / 会话刚重置）：
-                            // **直接放弃**，沿用上一张真实桌面背板。
-                            // 绝不能退回「不隐身 + 擦除」—— 那会让玻璃变成平滑色块。
-                            _statHideMiss++;
-                            return false;
-                        }
-
-                        SampleRing(sw, sh, mx0, my0, mx1, my1, _ringNow);
-                        Array.Copy(_ringNow, _ringPrev, _ringNow.Length);
-                        _ringValid = true;
-                        _suspicious = 0;
-                        _statHiddenGrab++;
-                        hidNow = true;
                     }
                     // hideApplied == false：亲和性贴不上（老系统 / 被策略禁止），
                     // 没法拿到不含岛体的画面，只能走下面的擦除降级 —— 至少还能更新、不会出现双岛。
                 }
                 finally
                 {
-                    if (!nvidiaCaptureCompatibility) Renderer.SetCaptureHide(false);
+                    if (!nvidiaCaptureCompatibility && !persistentHide) Renderer.SetCaptureHide(false);
+                    tHide = TimMs(tHideStart);
                 }
             }
 
@@ -1101,6 +1238,7 @@ namespace NotchPeninsula
             //
             // 擦除前的亮度也量一次：它和"擦除后"一前一后写进诊断行，
             // 一眼就能分清「背板本来就是黑的」还是「岛体自己被抓进来了、擦除没盖住」。
+            long tEraseStart = TimNow();
             int lumBefore = SampleLuminance((byte*)_pBits, sw * 4, sw, sh, mx0, my0, mx1, my1, out _);
             int lumAfter;
             int rangeAfter;
@@ -1137,6 +1275,16 @@ namespace NotchPeninsula
                 _ringValid = true;
                 _suspicious = 0;
             }
+            else if (glassMode && !hidNow)
+            {
+                // 擦除路径（不隐身）：环带基准必须同步成本次采样。
+                // 不同步的话下一轮仍判"桌面的环带变了"，每秒十几次全屏读回全白做。
+                Array.Copy(_ringNow, _ringPrev, _ringNow.Length);
+                _ringValid = true;
+                _suspicious = 0;
+            }
+
+            tErase = TimMs(tEraseStart);
 
             if (glassMode) TrackContent(lumAfter, rangeAfter);
 
@@ -1144,6 +1292,7 @@ namespace NotchPeninsula
             // StretchBlt/BitBlt 只写 BGR、**不写 alpha**（留下 0），而 SKImage.FromPixels 会把 a=0 当「全透明」——
             // 贴上去等于什么都没贴，亚克力整体消失（实测：不置 alpha → 画进画布后整块变透明）。
             // 按 uint 整字置位：逐字节 Marshal.WriteByte 在 1080p 下是 140 万次托管调用（7~14ms/次）。
+            long tImageStart = TimNow();
             uint* pxAlpha = (uint*)_pBits;
             for (int i = 0, n = sw * sh; i < n; i++) pxAlpha[i] |= 0xFF000000u;
 
@@ -1181,6 +1330,7 @@ namespace NotchPeninsula
                 img = smooth.Snapshot();
             }
             if (img == null) return Fail(CapFailSkia, "snapshot(final)");
+            tImage = TimMs(tImageStart);
 
             // 旧的那张还没被渲染线程取走 → 直接丢掉它（我们自己产的，安全）
             _originX = x;
@@ -1195,8 +1345,18 @@ namespace NotchPeninsula
                 return false;
             }
             int version = Interlocked.Increment(ref _version);
-            var stale = Interlocked.Exchange(ref _pending, new CapturedFrame(img, x, y, _scale, version, glassMode));
+            long publishMs = Environment.TickCount64;
+            var stale = Interlocked.Exchange(ref _pending, new CapturedFrame(img, x, y, _scale, version, glassMode, publishMs));
             stale?.Image.Dispose();
+            // 新背板已就绪：把渲染线程从等待里叫醒，别让它干等到下一个刷新周期
+            // （60Hz 下白等最多 16.7ms，这一项直接决定"背景跟不跟手"）。
+            NotchWindow.RequestBackdropFrame();
+
+            // 耗时采样：只对真正产出新背板的帧累加，避免静止跳过帧污染均值。
+            _timSumTotal += TimMs(tTotal);
+            _timSumGrab += tGrabTotal; _timSumHide += tHide;
+            _timSumErase += tErase; _timSumImage += tImage;
+            _timCount++;
 
             if (x != _loggedX || y != _loggedY)
             {
@@ -1417,6 +1577,47 @@ namespace NotchPeninsula
                     Buffer.MemoryCopy(src + (long)j * w * 4,
                         bits + (long)(y0 + j) * sw * 4 + x0 * 4, w * 4, w * 4);
             }
+        }
+
+        // ── 遮罩区指纹：判断「隐身后的那一帧里，岛体到底有没有被排除」──
+        // 第①步不隐身抓到的帧里岛体一定在（遮罩区就是它自己）；第②步隐身后再抓一帧。
+        // 两帧在遮罩区几乎逐点相同 → 隐身还没生效，手里这张仍带着岛体。
+        // 这种帧一旦发布，玻璃里就会浮出岛体本身（重影 / 堆叠），比丢一帧难看得多。
+        private const int MaskSigCols = 12, MaskSigRows = 4;
+        private static readonly byte[] _maskSigBefore = new byte[MaskSigCols * MaskSigRows];
+        private static readonly byte[] _maskSigAfter = new byte[MaskSigCols * MaskSigRows];
+
+        private static void SampleMaskSignature(int sw, int sh, int x0, int y0, int x1, int y1, byte[] dst)
+        {
+            byte* bits = (byte*)_pBits;
+            if (bits == null) { Array.Clear(dst); return; }
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > sw) x1 = sw;
+            if (y1 > sh) y1 = sh;
+            int w = x1 - x0, h = y1 - y0;
+            if (w < 3 || h < 3) { Array.Clear(dst); return; }
+            int k = 0;
+            for (int r = 0; r < MaskSigRows; r++)
+            {
+                int y = y0 + 1 + (h - 2) * r / (MaskSigRows - 1);
+                byte* row = bits + (long)y * sw * 4;
+                for (int c = 0; c < MaskSigCols; c++)
+                {
+                    int x = x0 + 1 + (w - 2) * c / (MaskSigCols - 1);
+                    byte* q = row + x * 4;
+                    dst[k++] = (byte)((q[0] + q[1] + q[2]) / 3);
+                }
+            }
+        }
+
+        /// <summary>两帧遮罩指纹的平均逐点差：同一画面 &lt; 4，岛体在/不在通常 &gt; 40。</summary>
+        private static int MaskSignatureDelta()
+        {
+            int d = 0;
+            for (int i = 0; i < _maskSigBefore.Length; i++)
+                d += Math.Abs(_maskSigBefore[i] - _maskSigAfter[i]);
+            return d / _maskSigBefore.Length;
         }
 
         // 某块区域的平均亮度（0..255）+ 极差：只看【玻璃真正采样的那块】，绕开"整图有内容但胶囊全黑"的误判。

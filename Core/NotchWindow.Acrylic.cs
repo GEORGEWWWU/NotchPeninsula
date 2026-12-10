@@ -324,6 +324,7 @@ namespace NotchPeninsula
                     Renderer.AcrylicBackdrop = fresh.Image;
                     GlassMaterial.BackdropReady = glass;
                     GlassMaterial.BackdropVersion = fresh.Version;
+                    _backdropPublishMs = fresh.PublishMs;
                     if (!_acrLogged)
                     {
                         _acrLogged = true;

@@ -414,6 +414,9 @@ namespace NotchPeninsula
 
         private const float TOAST_CARD_BOTTOM = SOUND_BOX_Y + SOUND_ROW_H + 10f;
 
+        // 系统感知开关：通知卡下方的独立附加卡（右列），与左列 MSP / 字体卡同节奏。
+        private const float AWARENESS_CARD_Y = TOAST_CARD_BOTTOM + CARD_GAP;
+
         private const float SOUND_BTN_H = 26f;
 
         private const float SOUND_BTN_Y = SOUND_BOX_Y + (SOUND_ROW_H - SOUND_BTN_H) / 2f;
@@ -649,6 +652,8 @@ namespace NotchPeninsula
         private bool _toggleHovered = false;
 
         private bool _toastToggleHovered = false;
+
+        private bool _awarenessToggleHovered = false;
 
         private bool _topmostToggleHovered = false;
 

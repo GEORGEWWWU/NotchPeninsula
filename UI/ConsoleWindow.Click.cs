@@ -301,6 +301,14 @@ namespace NotchPeninsula
         {
             bool immersiveHit = HitImmersiveToggle(x, y);
             bool rhythmHit = HitRhythmToggle(x, y);
+            bool hideCaptureHit = HitHideCaptureToggle(x, y);
+            if (_personalizeDropdownOpen == DropdownKind.None && hideCaptureHit)
+            {
+                Renderer.HideIslandFromCapture = !Renderer.HideIslandFromCapture;
+                Program.SaveSetting("HideIslandFromCapture", Renderer.HideIslandFromCapture ? 1 : 0);
+                Render();
+                return true;
+            }
             if (_personalizeDropdownOpen == DropdownKind.None && (immersiveHit || rhythmHit))
             {
                 if (immersiveHit)
@@ -790,6 +798,14 @@ namespace NotchPeninsula
                 NotchWindow.IsToastEnabled = !NotchWindow.IsToastEnabled;
                 // 保存设置
                 Program.SaveSetting("ToastEnabled", NotchWindow.IsToastEnabled ? 1 : 0);
+                Render();
+            }
+            else if (_awarenessToggleHovered)
+            {
+                if (Renderer.SilentActive) return;   // 静默模式强制关闭，不允许改
+                SystemAwareness.UserEnabled = !SystemAwareness.UserEnabled;
+                Program.SaveSetting("SystemAwarenessEnabled", SystemAwareness.UserEnabled ? 1 : 0);
+                if (!SystemAwareness.UserEnabled) SystemAwareness.Clear();
                 Render();
             }
             else if (_topmostToggleHovered)

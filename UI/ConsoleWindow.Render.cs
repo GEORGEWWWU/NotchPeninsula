@@ -703,6 +703,12 @@ namespace NotchPeninsula
             // ── 行 1：总开关 ──
             DrawToggleRow(canvas, TOAST_ROW1_Y, "系统消息通知", "允许在刘海中显示Windows系统的Toast消息", NotchWindow.IsToastEnabled, _toastToggleHovered, textLeft: RightColumnText);
 
+            // 附加选项：系统感知通知（通知卡下方独立卡，静默模式下自动关闭）
+            DrawToggleCard(canvas, AWARENESS_CARD_Y, "系统感知通知",
+                Renderer.SilentActive ? "静默模式已关闭此功能" : "音量 / 输入法 / U盘 / Wi-Fi / 电源变化时上岛",
+                SystemAwareness.EffectiveEnabled, _awarenessToggleHovered,
+                disabled: Renderer.SilentActive, rightColumn: true);
+
             canvas.DrawLine(RightColumnText, TITLE_BAR_HEIGHT + TOAST_SEP_Y, WIDTH - CONTENT_TEXT_RM, TITLE_BAR_HEIGHT + TOAST_SEP_Y, _separatorPaint);
 
             canvas.DrawText("消息通知内容", RightColumnText, TITLE_BAR_HEIGHT + TOAST_ROW2_TITLE_Y, _uiTextPaint);
@@ -1661,7 +1667,7 @@ namespace NotchPeninsula
 
             // 绘制新增的主题卡片
             float themeY = TITLE_BAR_HEIGHT + THEME_CARD_Y + page;
-            DrawSettingsCard(canvas, new SKRect(CONTENT_L, themeY, LeftColumnRight, themeY + THEME_CARD_H));
+            DrawSettingsCard(canvas, new SKRect(CONTENT_L, themeY, LeftColumnRight, themeY + ThemeCardH));
 
             canvas.DrawText("刘海 / 灵动岛主题", CONTENT_TEXT_X, themeY + 26, _uiTextPaint);
             // 「副标题」专指主标题下面这一行，统一灰色；它不属于状态说明。
@@ -1682,6 +1688,16 @@ namespace NotchPeninsula
             canvas.DrawText(Renderer.MediaBackgroundNeedsAcrylic ? "媒体背景效果使用亚克力" : "胶囊内背景材质",
                 CONTENT_TEXT_X, themeY + MAT_SUB_DY, _subTextPaint);
             DrawPersonalizeDropdown(canvas, DropdownKind.Material, enabled: !Renderer.MediaBackgroundNeedsAcrylic);
+
+            // 「截图隐藏岛」：仅液态玻璃重制版显示。常驻 WDA_EXCLUDEFROMCAPTURE，
+            // 让抓屏免于临时隐身等待，刷新率才能真正跑到 0ms 档。
+            if (ShowHideCaptureToggle)
+            {
+                DrawToggleRow(canvas, THEME_CARD_Y + HIDE_CAPTURE_ROW_DY + page,
+                    "截图隐藏岛", "隐藏后抓屏更快，但截图/录屏将看不到岛",
+                    Renderer.HideIslandFromCapture, _hideCaptureToggleHovered,
+                    cardRight: LeftColumnRight, textLeft: CONTENT_TEXT_X);
+            }
 
             DrawSettingsCard(canvas, new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + IMMERSIVE_CARD_Y + page,
                 LeftColumnRight, TITLE_BAR_HEIGHT + RHYTHM_ROW_Y + TOGGLE_CARD_H + page));
@@ -1749,7 +1765,10 @@ namespace NotchPeninsula
             float railY = track.MidY;
             float textY = railY + 4.5f;
 
-            canvas.DrawText(IslandGlassParams.Labels[index], track.Left - GLASS_LABEL_W, textY, _uiTextPaint);
+            // 标签右对齐到滑轨左侧固定间隙：字宽不同的「描边 / 边缘光 / 抓屏刷新」都能
+            // 与自己的滑轨保持同样的距离，不会出现长标签压到轨道上的情况。
+            string label = IslandGlassParams.Labels[index];
+            canvas.DrawText(label, track.Left - 6f - _uiTextPaint.MeasureText(label), textY, _uiTextPaint);
             DrawSliderTrack(canvas, track.Left, track.Right, railY, track.Left + step * level, hovered);
             if (hovered && _hoveredGlassParamLevel >= 0 && _hoveredGlassParamLevel != level)
             {
