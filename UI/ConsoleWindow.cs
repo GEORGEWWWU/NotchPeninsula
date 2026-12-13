@@ -1,4 +1,5 @@
-﻿using System.Drawing.Imaging;
+﻿using System.Diagnostics;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using SkiaSharp;
@@ -9,6 +10,9 @@ namespace NotchPeninsula
     public partial class ConsoleWindow
     {
         private static ConsoleWindow? _instance;
+
+        // 建窗时是否压掉 WS_VISIBLE：要播品牌分镜时先藏，等覆盖层首帧画好再现身。
+        private static bool SuppressShowOnCreate;
 
         private readonly IntPtr _hwnd;
 
@@ -215,6 +219,10 @@ namespace NotchPeninsula
         // 动画一拍的间隔。15 而不是 16：系统默认 tick 是 15.625ms，16ms 会被向上取整成 2 个 tick
         // （≈31ms → 32FPS）；15 落在 1 个 tick 内，动画期间抬了 timeBeginPeriod 就是 ~15ms。
         private const int ANIM_TICK_MS = 15;
+        // 分镜期节拍：目标 60fps。整窗只画一层深色底 + 几个字，一帧实测 1.5~2ms，60fps 也就 10% 单核。
+        // 不能再图省 CPU 降到 33ms：Sleep 偶尔被系统多塞一个 tick（实测 47ms），
+        // 30fps 的时候每几帧顿一下，字在动的时候一眼就能看出来。
+        private const int INTRO_TICK_MS = 16;
 
         private const float DISPLAY_HOVER_EASE = 0.35f;   // 每拍向目标靠拢的比例（指数缓出）
 
@@ -246,7 +254,7 @@ namespace NotchPeninsula
 
         private const float TAB_BAR_DY = 8f;          // 蓝色竖条相对行首的上下内缩（竖条高 = 36 - 2×8）
 
-        private const float TAB_SLIDE_MS = 200f;      // 选中块滑动的时长（太长就不跟手）
+        private static float TAB_SLIDE_MS => AnimationProfile.Duration(200f);      // 选中块滑动的时长（太长就不跟手）
 
         private const float TAB_SLIDE_STRETCH = 10f;  // 蓝条滑动途中两端各外扩的像素（中点最强、两端归零）→ 拉丝感
 
@@ -488,6 +496,22 @@ namespace NotchPeninsula
 
         private const float FONT_CARD_Y = MSP_CARD_Y + TOGGLE_CARD_H + CARD_GAP;
 
+        // 动画档位卡：字体卡下方，左列最后一张。三档分段（效果 / 默认 / 性能）。
+        private const float ANIM_CARD_Y = FONT_CARD_Y + TOGGLE_CARD_H + CARD_GAP;
+        private const float ANIM_SEG_W = 240f;   // 三格各 80px：容得下「效果为主 / 性能为主」整四个字
+        private const float ANIM_SEG_H = 30f;
+        private float AnimSegX => LeftColumnRight - 16f - ANIM_SEG_W;
+        private static readonly string[] AnimLevelLabels = ["效果为主", "默认", "性能为主"];
+
+        // 提权自启：内嵌在「开机自启」卡标题行的一枚圆形单选（开关左侧），仅管理员运行时可见。
+        private const float ELEVATED_RADIO_D = 13f;      // 圆点直径
+        private const float ELEVATED_RADIO_GAP = 8f;     // 圆点到文字
+        private const string ElevatedRadioLabel = "管理员提权";
+        private const float ELEVATED_LABEL_W = 62f;      // 标签估算宽（命中用，绘制按实测）
+        // 开关在 cardRight-16-42；单选放在它左边 14px 处。
+        private float ElevatedRadioCx => LeftColumnRight - 16f - 42f - 14f - ELEVATED_RADIO_D / 2f;
+        private float ElevatedRadioCy => TITLE_BAR_HEIGHT + CARD_TOP_Y + ROW_ANCHOR_Y;
+
         private const float FONT_BTN_H = 26f;          // 按钮高度
 
         private const float FONT_BTN_Y = FONT_CARD_Y + ROW_ANCHOR_Y - FONT_BTN_H / 2f;
@@ -649,6 +673,8 @@ namespace NotchPeninsula
 
         private bool _isAutoStartEnabled;
 
+        private bool _elevatedRadioHovered = false;   // 「管理员提权」单选（仅 Admin 可见）
+
         private bool _toggleHovered = false;
 
         private bool _toastToggleHovered = false;
@@ -663,6 +689,8 @@ namespace NotchPeninsula
         private bool _fontPickHovered = false;
 
         private bool _fontResetHovered = false;
+
+        private int _animLevelHovered = -1;  // 动画档位分段（-1 = 无）
 
         private string _fontHint = ""; // 加载失败时在卡片副标题上直接提示，避免弹窗打断操作
         // 交互设置状态
@@ -1339,15 +1367,34 @@ namespace NotchPeninsula
 
         public static void Toggle()
         {
+            // 建窗时先不给 WS_VISIBLE：构造函数末尾会画一帧设置界面，窗口一现身就先闪它。
+            // 分镜要播时由这里先画好覆盖层首帧，再显式 ShowWindow。
+            SuppressShowOnCreate = BrandIntro.Available;
+
             if (_instance == null)
+            {
                 _instance = new ConsoleWindow();
+                SuppressShowOnCreate = false;
+                // 构造函数用 WS_VISIBLE 建窗、末尾还会画一帧设置界面，窗口会先亮一下。
+                // 立刻藏起来，等分镜首帧进了缓冲区再现身 —— 开头就不会先闪设置界面。
+                Win32.ShowWindow(_instance._hwnd, Win32.SW_HIDE);
+                _instance.StartIntroOverlay(withOnboarding: false);
+                _instance.Render();
+                Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
+                Win32.SetForegroundWindow(_instance._hwnd);
+                return;
+            }
             else
             {
                 _instance._isAutoStartEnabled = NotchWindow.IsAutoStartEnabled();
+                _instance._elevatedRadioHovered = false;
                 // 上次关窗到现在显示器可能拔插过：开窗就把列表与越界下标重新对齐，
                 // 免得设置页显示「未知」或指向一块已经不存在的屏。
                 _instance.RefreshMonitorOptions(retry: false);
-                _instance.Render();
+                // 先把分镜首帧画进缓冲区再让窗口现身：否则会先闪一下设置界面，
+                // 而且首帧要读字体，窗口会白亮一两秒。
+                _instance.StartIntroOverlay(withOnboarding: false);
+                _instance.Render();   // 性能档不播分镜时也要先有一帧内容再现身
                 // 窗口标题当成标题栏文字画在左上角。
                 Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
                 _instance.ShowBackdrop();
@@ -1356,12 +1403,41 @@ namespace NotchPeninsula
             }
         }
 
+        /// <summary>
+        /// 首次安装：打开设置窗口并在窗口内播放「品牌分镜 → 新手引导」。
+        /// 全程不另开窗口，分镜播完自动接力进引导；引导走完 / 跳过即回到正常设置界面。
+        /// </summary>
+        public static void ShowOnboarding()
+        {
+            SuppressShowOnCreate = BrandIntro.Available;
+            if (_instance == null) _instance = new ConsoleWindow();
+            SuppressShowOnCreate = false;
+
+            // 与 Toggle 同序：先藏起来 → 画好分镜首帧（含字体预热）→ 再现身。
+            Win32.ShowWindow(_instance._hwnd, Win32.SW_HIDE);
+            _instance.StartIntroOverlay(withOnboarding: true);
+            _instance.Render();
+            Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
+            _instance.ShowBackdrop();
+            Win32.SetForegroundWindow(_instance._hwnd);
+            _instance.ReapplyBackdropMaterial();
+        }
+
         public static void ShowTab(int tab)
         {
             if (_instance == null)
             {
+                // 与 Toggle 同序：先不给 WS_VISIBLE，画好分镜首帧再显式现身。
+                SuppressShowOnCreate = BrandIntro.Available;
                 _instance = new ConsoleWindow();
+                SuppressShowOnCreate = false;
+                Win32.ShowWindow(_instance._hwnd, Win32.SW_HIDE);
                 _instance.SelectTab(tab);
+                // 新建实例这条支路以前直接 return，导致「右键岛直达某页」永远看不到分镜。
+                _instance.StartIntroOverlay(withOnboarding: false);
+                _instance.Render();
+                Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
+                Win32.SetForegroundWindow(_instance._hwnd);
                 return;
             }
             _instance.SelectTab(tab);
@@ -1481,7 +1557,8 @@ namespace NotchPeninsula
             _hwnd = Win32.CreateWindowEx(
                 Win32.WS_EX_LAYERED | Win32.WS_EX_APPWINDOW,
                 "NotchConsoleClass", AppIdentity.WindowTitle,
-                Win32.WS_POPUP | Win32.WS_VISIBLE | Win32.WS_MINIMIZEBOX | WsThickFrame,
+                Win32.WS_POPUP | (SuppressShowOnCreate ? 0 : Win32.WS_VISIBLE)
+                    | Win32.WS_MINIMIZEBOX | WsThickFrame,
                 bounds.Left, bounds.Top,
                 _scaledWidth, _scaledHeight,
                 IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero
@@ -1805,6 +1882,12 @@ namespace NotchPeninsula
                     int point = Win32.Low32(lParam);
                     int mouseX = (int)((short)(point & 0xFFFF) / _dpiScale);
                     int mouseY = (int)((short)((point >> 16) & 0xFFFF) / _dpiScale);
+                    // 引导覆盖层在跑：悬停只喂给引导，别让后面的界面重算 hover。
+                    if (IntroOverlayActive)
+                    {
+                        IntroOverlayHover(mouseX, mouseY);
+                        break;
+                    }
                     OnMouseMove(mouseX, mouseY, (Win32.Low32(wParam) & 0x0001) != 0);
                     if (mouseX >= CONTENT_L && mouseY >= TITLE_BAR_HEIGHT && mouseX < WIDTH && mouseY < HEIGHT)
                         ApplySettingsCursor(mouseX, mouseY, defaultToArrow: true);
@@ -2046,6 +2129,8 @@ namespace NotchPeninsula
                     break;
 
                 case Win32.WM_KEYDOWN:
+                    // 分镜 / 引导期间按键归覆盖层（ESC 跳过、回车下一步）。
+                    if (IntroOverlayKey(Win32.Low32(wParam))) return IntPtr.Zero;
                     if (HandleHotkeyRecording(Win32.Low32(wParam))) return IntPtr.Zero;
                     if (HandleIslandHotkeyRecording(Win32.Low32(wParam))) return IntPtr.Zero;
                     if (HandleSilentHotkeyRecording(Win32.Low32(wParam))) return IntPtr.Zero;
@@ -2105,6 +2190,11 @@ namespace NotchPeninsula
                         Win32.DestroyWindow(backdrop);
                     }
                     DisposeRenderBuffer();
+                    // 分镜用的 logo 与内嵌引导状态随窗口一起释放。
+                    _introLogo?.Dispose();
+                    _introLogo = null;
+                    _introStage = 0;
+                    _onboarding = null;
                     // 节拍线程只认 _animWant，收到 false 就自己收工；_hwnd 已销毁，它 Post 到死句柄上也无害。
                     StopDisplayHoverAnim();
                     _marketHintTimerOn = false;   // 定时器随窗口一起消失，只是把标志归位：市场提示的自动消失
@@ -2181,6 +2271,24 @@ namespace NotchPeninsula
 
             canvas.DrawRoundRect(windowRect, cornerRadius, cornerRadius, _bgPaint);
 
+            // 分镜整窗覆盖：下面的设置界面一个像素都看不见，整块内容绘制直接跳过。
+            // 分镜期（尤其是全称拉出那几帧）不再被侧栏 / 卡片 / 大量文字拖着重画。
+            if (IntroCoversFullWindow)
+            {
+                long drawStart = _introTrace ? Stopwatch.GetTimestamp() : 0;
+
+                DrawIntroOverlay(canvas);
+                canvas.DrawRoundRect(new SKRect(0.5f, 0.5f, WIDTH - 0.5f, HEIGHT - 0.5f),
+                    cornerRadius, cornerRadius, _globalBorderPaint);
+                canvas.Flush();
+
+                long submitStart = _introTrace ? Stopwatch.GetTimestamp() : 0;
+                UpdateLayeredContentWindow();
+
+                if (_introTrace) NoteIntroFrame(drawStart, submitStart);
+                return;
+            }
+
             canvas.Save();
             using var outline = new SKRoundRect(windowRect, cornerRadius, cornerRadius);
             canvas.ClipRoundRect(outline, SKClipOperation.Intersect, true);
@@ -2241,6 +2349,9 @@ namespace NotchPeninsula
 
             RenderDropdowns(canvas);
             DrawSidebarTooltip(canvas);
+
+            // 窗口内的品牌分镜 / 新手引导：盖在设置内容之上（含侧栏与标题栏）。
+            DrawIntroOverlay(canvas);
 
             canvas.DrawRoundRect(new SKRect(0.5f, 0.5f, WIDTH - 0.5f, HEIGHT - 0.5f), cornerRadius, cornerRadius, _globalBorderPaint);
 

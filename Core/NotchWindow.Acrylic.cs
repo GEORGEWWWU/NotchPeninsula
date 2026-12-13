@@ -167,8 +167,8 @@ namespace NotchPeninsula
             // 岛体画布比屏幕宽：中心对齐屏幕中心后，画布两侧各挂出屏幕外一截（给展开/滑动留余量）。
             // ⚠️ 抓取矩形必须与屏幕求交，否则会把屏幕外的黑一起抓下来 → 背板全黑 = 亚克力「消失」。
             //    （真凶实证：app.log 出现过 屏幕矩形=(-663,0,4399,483) 背板平均 RGB=(0,0,0)）
-            int dstX = _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2;
-            int dstY = _cachedMonitorY + (int)(Renderer.IslandBaseY * _dpiScale) + (int)_currentY;
+            int dstX = LayoutLeftX;
+            int dstY = _cachedMonitorY + (int)(Renderer.IslandBaseY * _dpiScale) + (int)_currentY + _tempIslandDy;
 
             // 抓取矩形只认**静态基准位置**，不跟 _currentY（滑动/下沉动画的偏移）。
             // 实测启动时 _currentY 会卡在 500 左右，矩形跟着跑到 (0,510) 抓到屏幕中部，

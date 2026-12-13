@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
@@ -13,7 +14,8 @@ public enum SystemAwarenessKind
     InputMethod,
     Usb,
     Wifi,
-    Power
+    Power,
+    DeviceLink
 }
 
 /// <summary>一条系统感知事件。纯数据，绘制侧不持有它。</summary>
@@ -33,6 +35,15 @@ public sealed class SystemAwarenessEvent
 
     /// <summary>上岛时长，与 Toast 一致由 NotchWindow 计时。</summary>
     public TimeSpan Duration { get; init; } = TimeSpan.FromSeconds(3.2);
+
+    /// <summary>批次号：同一轮采样 tick 产生的事件共享，渲染侧据此横排成一条感知条。</summary>
+    public long BatchId { get; set; }
+
+    /// <summary>事件触发的单调时钟刻度（Stopwatch），批内按此排序。</summary>
+    public long TriggeredAt { get; set; }
+
+    /// <summary>分类标签（volume / input / device / power），供内置项逐项隐藏使用。</summary>
+    public string Category { get; set; } = "";
 }
 
 /// <summary>
@@ -42,7 +53,7 @@ public sealed class SystemAwarenessEvent
 /// <para><b>静默模式</b>：开启时不入队、不上岛；关闭后恢复用户开关值（不改用户设置）。</para>
 /// <para><b>线程</b>：状态采样在一条独立后台线程上做，队列是并发安全的；出队只在渲染线程。</para>
 /// </summary>
-public static class SystemAwareness
+public static partial class SystemAwareness
 {
     private const int PollIntervalMs = 700;
 
@@ -54,10 +65,51 @@ public static class SystemAwareness
     /// <summary>用户开关（持久化 SystemAwarenessEnabled）。</summary>
     public static bool UserEnabled { get; set; }
 
+    // P5：内置感知项逐项隐藏。分类对应 Category（volume/input/device/power），
+    // 每项默认显示；总开关（UserEnabled）与静默模式在此之前的 EffectiveEnabled 里已判定。
+    private static readonly System.Collections.Generic.Dictionary<string, bool> _categoryEnabled =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["volume"] = true,
+            ["input"] = true,
+            ["device"] = true,
+            ["power"] = true
+        };
+
+    private static readonly string[] CategoryOrder = ["volume", "input", "device", "power"];
+
+    public static readonly (string Key, string Name)[] BuiltinCategories =
+    [
+        ("volume", "铃声 / 音量"),
+        ("input", "输入法图标"),
+        ("device", "设备连接"),
+        ("power", "电量 / 电源")
+    ];
+
+    public static bool IsCategoryEnabled(string key) =>
+        _categoryEnabled.TryGetValue(key, out bool v) && v;
+
+    public static void SetCategoryEnabled(string key, bool enabled)
+    {
+        if (!_categoryEnabled.ContainsKey(key)) return;
+        _categoryEnabled[key] = enabled;
+        Program.SaveSetting("AwarenessBuiltin_" + key, enabled ? 1 : 0);
+        if (!enabled) Clear();   // 关掉的项不该还留在待上岛队列里
+    }
+
+    /// <summary>启动时恢复用：只落内存，不写注册表也不清队列。</summary>
+    public static void SetCategoryEnabledSilent(string key, bool enabled)
+    {
+        if (_categoryEnabled.ContainsKey(key)) _categoryEnabled[key] = enabled;
+    }
+
     /// <summary>静默模式下强制关闭；用户设置保持不变。</summary>
     public static bool EffectiveEnabled => UserEnabled && !Renderer.SilentActive;
 
     private static readonly ConcurrentQueue<SystemAwarenessEvent> _queue = new();
+    // 渲染线程私有的「溢出批」：一批事件超过岛宽上限时，放不下的整批退回这里，下次优先出队。
+    private static readonly List<SystemAwarenessEvent> _overflow = new();
+    private static long _batchSeq;                    // 批次号自增（每轮 tick 一个）
     private static Thread? _thread;
     private static volatile bool _run;
     private static readonly object _threadLock = new();
@@ -110,28 +162,71 @@ public static class SystemAwareness
     public static void Clear()
     {
         while (_queue.TryDequeue(out _)) { }
+        lock (_overflow) _overflow.Clear();
     }
 
-    /// <summary>渲染线程取一条；没有就返回 null。静默模式下直接丢弃并清空。</summary>
-    public static SystemAwarenessEvent? Take()
+    /// <summary>
+    /// 渲染线程取一整批（同一轮 tick 的事件横排展示）。静默模式下直接丢弃并清空。
+    /// 溢出批优先出队，保证「排满转下一批」的 FIFO 顺序。
+    /// </summary>
+    public static List<SystemAwarenessEvent>? TakeBatch()
     {
         if (!EffectiveEnabled)
         {
-            if (!_queue.IsEmpty) Clear();
+            if (!_queue.IsEmpty || _overflow.Count > 0) Clear();
             return null;
         }
-        return _queue.TryDequeue(out var e) ? e : null;
+
+        lock (_overflow)
+        {
+            if (_overflow.Count > 0)
+            {
+                var batch = new List<SystemAwarenessEvent>(_overflow);
+                _overflow.Clear();
+                batch.Sort(static (a, b) => a.TriggeredAt.CompareTo(b.TriggeredAt));
+                return batch;
+            }
+        }
+
+        if (!_queue.TryPeek(out var head)) return null;
+        long batchId = head.BatchId;
+        var result = new List<SystemAwarenessEvent>();
+        while (_queue.TryPeek(out var next) && next.BatchId == batchId)
+        {
+            if (!_queue.TryDequeue(out var e)) break;
+            result.Add(e);
+        }
+        result.Sort(static (a, b) => a.TriggeredAt.CompareTo(b.TriggeredAt));
+        return result.Count > 0 ? result : null;
+    }
+
+    /// <summary>把放不下的事件退回溢出批，下一轮优先出队（FIFO）。</summary>
+    public static void PushBackOverflow(IEnumerable<SystemAwarenessEvent> events)
+    {
+        lock (_overflow) _overflow.AddRange(events);
     }
 
     /// <summary>是否有待上岛事件（渲染循环据此避免空转）。</summary>
-    public static bool HasPending => EffectiveEnabled && !_queue.IsEmpty;
+    public static bool HasPending => EffectiveEnabled && (!_queue.IsEmpty || _overflow.Count > 0);
 
-    private static void Enqueue(SystemAwarenessEvent e)
+    private static void Enqueue(SystemAwarenessEvent e, string category = "")
     {
         if (!EffectiveEnabled) return;
+        // P5 优先级：静默（EffectiveEnabled 已含）> 总开关（同上）> 分项开关。
+        if (!string.IsNullOrEmpty(category) && !IsCategoryEnabled(category)) return;
         // 队列上限：用户连续拖动音量时不能把岛变成播报机。
         if (_queue.Count >= 12) return;
+        e.BatchId = _curBatchId;
+        e.TriggeredAt = Stopwatch.GetTimestamp();
+        e.Category = category;
         _queue.Enqueue(e);
+    }
+
+    /// <summary>当前批次的编号与时间快照；由采样线程在每轮 tick 开头调用一次。</summary>
+    private static void BeginBatch(out long batchId, out long triggeredAt)
+    {
+        batchId = System.Threading.Interlocked.Increment(ref _batchSeq);
+        triggeredAt = Stopwatch.GetTimestamp();
     }
 
     private static void Loop()
@@ -146,17 +241,26 @@ public static class SystemAwareness
         Logger.Info("[系统感知] 采样线程已退出");
     }
 
+    // 当前批次快照：只由采样线程写、各 SampleXxx 读，无并发问题。
+    private static long _curBatchId;
+    private static long _curTriggeredAt;
+
     private static void Sample()
     {
         _tick++;
+        BeginBatch(out _curBatchId, out _curTriggeredAt);
         try { SampleAudio(); } catch { }
         try { SampleInputMethod(); } catch { }
         // 首轮必须全量采样：_primed 置位后各状态就靠这一轮建立的基准值比较。
         if (!_primed || _tick % UsbPollDivisor == 0) { try { SampleUsb(); } catch { } }
         if (!_primed || _tick % WifiPollDivisor == 0) { try { SampleWifi(); } catch { } }
         try { SamplePower(); } catch { }
+        try { SampleDeviceLink(); } catch { }
         _primed = true;
     }
+
+    // 设备连接采样在 P4 实现（SystemAwareness.DeviceLink.cs 分部类），此处先留声明。
+    static partial void SampleDeviceLink();
 
     // ---- 音量 / 静音：NAudio 默认渲染设备 ----
     private static MMDevice? _device;
@@ -188,7 +292,7 @@ public static class SystemAwareness
                 Progress = mute ? 0f : level / 100f,
                 VolumeTier = tier,
                 FromVolumeTier = fromTier
-            });
+            }, "volume");
             return;
         }
         // tier 由 level + mute 派生，而 mute 已在上面单独处理，这里只需比音量数值。
@@ -205,7 +309,7 @@ public static class SystemAwareness
                 Progress = level / 100f,
                 VolumeTier = tier,
                 FromVolumeTier = fromTier
-            });
+            }, "volume");
         }
     }
 
@@ -253,7 +357,7 @@ public static class SystemAwareness
             Kind = SystemAwarenessKind.InputMethod,
             Title = "输入法已切换",
             Detail = ResolveImeName(hkl)
-        });
+        }, "input");
     }
 
     // ---- U 盘：可移动盘符集合变化 ----
@@ -293,7 +397,7 @@ public static class SystemAwareness
                     Kind = SystemAwarenessKind.Usb,
                     Title = title,
                     Detail = UsbLabel(item)
-                });
+                }, "device");
             }
         }
 
@@ -419,7 +523,7 @@ public static class SystemAwareness
             Kind = SystemAwarenessKind.Wifi,
             Title = string.IsNullOrEmpty(ssid) ? "Wi-Fi 已断开" : "已连接 Wi-Fi",
             Detail = string.IsNullOrEmpty(ssid) ? "网络已断开" : ssid
-        });
+        }, "device");
     }
 
     // ---- 电源：电池百分比 + 充放电状态 ----
@@ -441,6 +545,6 @@ public static class SystemAwareness
             Title = charging ? "正在充电" : "使用电池",
             Detail = pct >= 0 ? $"电量 {pct}%" : "电源状态变化",
             Progress = pct >= 0 ? pct / 100f : -1f
-        });
+        }, "power");
     }
 }

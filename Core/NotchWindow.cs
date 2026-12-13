@@ -193,7 +193,8 @@ namespace NotchPeninsula
         //（峰值在 t≈0.154s），即「Q 弹」的来源。
         private const double SpringFrequency = 2.65;
         private const double SpringDecay = 10.8;
-        private const double SpringDurationSeconds = 0.450;
+        // 性能档压到极小值 → 一帧内必然越过 duration，直接落终点；其余档保持 0.450。
+        private static double SpringDurationSeconds => AnimationProfile.Duration(0.450);
 
         private static double SpringEase(double elapsedSeconds)
             => 1.0 - Math.Cos(SpringFrequency * elapsedSeconds * 2.0 * Math.PI) * Math.Exp(-SpringDecay * elapsedSeconds);
@@ -518,7 +519,7 @@ namespace NotchPeninsula
             _scaledHeight = (int)(_cachedWindowHeight * _dpiScale);
 
             UpdateMonitorBounds();
-            int x = _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2;
+            int x = LayoutLeftX;
             int y = _cachedMonitorY;
 
             // 动态判定是否追加置顶属性
@@ -1267,7 +1268,8 @@ namespace NotchPeninsula
             return value.Trim();
         }
 
-        // 开机自启注册表逻辑
+        // 开机自启逻辑：普通运行写 HKCU\Run；管理员运行且勾选「提权自启」时改用
+        // schtasks /RL HIGHEST 计划任务，并清掉 HKCU\Run，避免两套自启同时存在。
         public static void ToggleAutoStart(bool enable, bool sourceIsTray = false)
         {
             // 防重入锁
@@ -1276,20 +1278,51 @@ namespace NotchPeninsula
 
             try
             {
+                bool useElevated = AdminHelper.IsRunningAsAdmin && AdminHelper.ElevatedAutoStartRequested;
+
                 using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
 
-                if (enable)
+                if (enable && useElevated)
                 {
-                    string exePath = GetCurrentExePath();
-                    if (!string.IsNullOrEmpty(exePath))
+                    // 提权自启：建最高权限登录任务，并清掉 HKCU\Run。
+                    bool ok = AdminHelper.SetElevatedAutoStart(true);
+                    key?.DeleteValue(AppName, false);
+                    Info(ok ? "已设置提权开机自启（schtasks /RL HIGHEST）" : "提权开机自启创建失败，已回退普通自启");
+                    if (!ok)
                     {
-                        key?.SetValue(AppName, $"\"{exePath}\"");
-                        Info($"已设置开机自启，路径: {exePath}");
+                        string exePath = GetCurrentExePath();
+                        if (!string.IsNullOrEmpty(exePath)) key?.SetValue(AppName, $"\"{exePath}\"");
                     }
+                }
+                else if (enable)
+                {
+                    // 普通自启：写 HKCU\Run。但已经存在提权任务时不要再写，
+                    // 否则登录时两条链路各起一个实例抢单实例互斥量（提权那个可能抢输）。
+                    bool taskInCharge = AdminHelper.ElevatedAutoStartRequested
+                                        && AdminHelper.IsElevatedAutoStartEnabled();
+                    if (taskInCharge)
+                    {
+                        key?.DeleteValue(AppName, false);
+                        Info("开机自启由提权计划任务负责（schtasks）");
+                    }
+                    else
+                    {
+                        string exePath = GetCurrentExePath();
+                        if (!string.IsNullOrEmpty(exePath))
+                        {
+                            key?.SetValue(AppName, $"\"{exePath}\"");
+                            Info($"已设置开机自启，路径: {exePath}");
+                        }
+                    }
+                    if (AdminHelper.IsRunningAsAdmin && !taskInCharge) AdminHelper.SetElevatedAutoStart(false);
                 }
                 else
                 {
+                    // 关自启：两条链路都清掉，确保托盘勾选态跟随真实状态。
                     key?.DeleteValue(AppName, false);
+                    if (AdminHelper.IsRunningAsAdmin) AdminHelper.SetElevatedAutoStart(false);
+                    else if (AdminHelper.IsElevatedAutoStartEnabled())
+                        Logger.Warn("[自启] 计划任务仍在：当前不是管理员，删不掉它，需要以管理员身份运行再关一次");
                     Info("已取消开机自启");
                 }
             }
@@ -1313,8 +1346,29 @@ namespace NotchPeninsula
             _isSyncingState = false; // 解锁
         }
 
+        /// <summary>切换「提权自启」偏好：写注册表，并在自启已开时按新方式重建；否则只记偏好。</summary>
+        public static void SetElevatedAutoStart(bool enable, bool sourceIsTray = false)
+        {
+            if (AdminHelper.ElevatedAutoStartRequested == enable && !sourceIsTray) return;
+            AdminHelper.ElevatedAutoStartRequested = enable;
+            Program.SaveSetting("ElevatedAutoStart", enable ? 1 : 0);
+
+            // 自启当前开着 → 立即按新偏好重建，保证「提权」勾选后真实生效。
+            if (IsAutoStartEnabled())
+                ToggleAutoStart(true, sourceIsTray);
+            else if (!sourceIsTray)
+                TrayMenuWindow.SyncAutoStart(false);
+        }
+
         public static bool IsAutoStartEnabled()
         {
+            // 提权自启走计划任务。但「任务不存在」不等于「没开自启」：
+            // 任务创建失败时会回退写 HKCU\Run，所以两条链路任一在跑就都算开着，
+            // 否则勾上「管理员提权」会让「开机自启」开关显示成关闭（两个按钮互相打架）。
+            // 任务存在与否与当前是不是管理员无关：非管理员运行也要能看出「自启其实开着」。
+            if (AdminHelper.ElevatedAutoStartRequested && AdminHelper.IsElevatedAutoStartEnabled())
+                return true;
+
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false);
@@ -1339,6 +1393,59 @@ namespace NotchPeninsula
             catch
             {
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// 启动对账：修「提权偏好开着、自启也开着，但计划任务根本没建出来」这种半残状态
+        /// （例如任务被系统/安全软件清掉，或当初创建那一步失败）。管理员运行时调用。
+        /// </summary>
+        public static void ReconcileAutoStart()
+        {
+            try
+            {
+                if (!AdminHelper.IsRunningAsAdmin) return;
+
+                using var key = Registry.CurrentUser.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
+                bool runSet = !string.IsNullOrEmpty(key?.GetValue(AppName) as string);
+
+                if (!AdminHelper.ElevatedAutoStartRequested)
+                {
+                    // 偏好是「普通自启」：任务若残留就是多余的，删掉免得登录起两个。
+                    if (AdminHelper.IsElevatedAutoStartEnabled())
+                    {
+                        AdminHelper.SetElevatedAutoStart(false);
+                        Logger.Info("[自启] 对账：已清理多余的提权任务（当前偏好为普通自启）");
+                    }
+                    return;
+                }
+
+                if (!runSet && !AdminHelper.IsElevatedAutoStartEnabled())
+                    return;   // 自启本来就关着，不用管
+
+                if (AdminHelper.IsElevatedAutoStartEnabled())
+                {
+                    // 任务在，Run 就不该留（登录会起两份）。
+                    if (runSet) key?.DeleteValue(AppName, false);
+                    Logger.Debug("[自启] 对账：提权任务已存在，Run 项已清理");
+                    return;
+                }
+
+                bool ok = AdminHelper.SetElevatedAutoStart(true);
+                if (ok)
+                {
+                    key?.DeleteValue(AppName, false);
+                    Logger.Info("[自启] 对账：补建提权任务成功，已改由计划任务负责开机自启");
+                }
+                else
+                {
+                    Logger.Warn("[自启] 对账：补建提权任务失败，维持 HKCU\\Run（登录后为普通权限）");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"[自启] 对账失败：{ex.Message}");
             }
         }
 
@@ -1431,24 +1538,40 @@ namespace NotchPeninsula
                     Renderer.ToastActionHovered = false;
                 }
 
-                // 系统感知事件：没有 Toast 在展示时逐条取出上岛，复用同一套计时 / 淡出管线。
+                // 系统感知事件：没有 Toast 在展示时取整批上岛，横排展示；复用同一套计时 / 淡出管线。
                 if (_currentToast == null && SystemAwareness.HasPending)
                 {
-                    var awareness = SystemAwareness.Take();
-                    if (awareness != null)
+                    var batch = SystemAwareness.TakeBatch();
+                    if (batch != null && batch.Count > 0)
                     {
+                        // 按岛宽上限累加，放不下的退回溢出批，下一轮优先出队（FIFO）。
+                        float budget = Renderer.IslandWidthCap;
+                        var shown = new List<SystemAwarenessEvent>();
+                        var spilled = new List<SystemAwarenessEvent>();
+                        float used = 0f;
+                        foreach (var ev in batch)
+                        {
+                            float w = Renderer.GetAwarenessWidth(ev);
+                            // 至少保留一条（超窄屏也不会饿死）；其余按预算截断。
+                            if (shown.Count > 0 && used + w > budget) spilled.Add(ev);
+                            else { shown.Add(ev); used += w; }
+                        }
+                        if (spilled.Count > 0) SystemAwareness.PushBackOverflow(spilled);
+
+                        var first = shown[0];
                         // 独立 ID 段：避免与 NotificationId=0 的真实通知共用绘制缓存键。
                         _awarenessToastId++;
                         _currentToast = new ToastData
                         {
-                            Title = awareness.Title,
-                            Body = awareness.Detail,
+                            Title = first.Title,
+                            Body = first.Detail,
                             AppName = "系统感知",
-                            Awareness = awareness,
+                            Awareness = first,
+                            AwarenessBatch = shown.Count > 1 ? shown : null,
                             NotificationId = 0xF0000000u | _awarenessToastId,
-                            Duration = awareness.Duration
+                            Duration = first.Duration
                         };
-                        _toastEndTime = DateTime.Now.Add(awareness.Duration);
+                        _toastEndTime = DateTime.Now.Add(first.Duration);
                         clicked_info = true;
                         Renderer.ToastActionHovered = false;
                     }
@@ -1591,7 +1714,7 @@ namespace NotchPeninsula
             if (slidOutOfTarget)
             {
                 int winTop = _cachedMonitorY + (int)_currentY;
-                int winLeft = _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2;
+                int winLeft = LayoutLeftX;
                 int aboveH = _cachedMonitorY - winTop;
                 if (aboveH > 0)
                 {
@@ -1604,9 +1727,13 @@ namespace NotchPeninsula
             }
 
                 float targetFullHide = shouldHide && !slideOutHide ? 0f : 1f;
-                Renderer.FullHideAlpha += (targetFullHide - Renderer.FullHideAlpha) * 0.18f;
-                if (Renderer.FullHideAlpha < 0.01f) Renderer.FullHideAlpha = 0f;
-                if (Renderer.FullHideAlpha > 0.99f) Renderer.FullHideAlpha = 1f;
+                if (AnimationProfile.AnimationsEnabled)
+                {
+                    Renderer.FullHideAlpha += (targetFullHide - Renderer.FullHideAlpha) * 0.18f;
+                    if (Renderer.FullHideAlpha < 0.01f) Renderer.FullHideAlpha = 0f;
+                    if (Renderer.FullHideAlpha > 0.99f) Renderer.FullHideAlpha = 1f;
+                }
+                else Renderer.FullHideAlpha = targetFullHide;   // 性能档：不淡入淡出，直接显隐
 
                 // 二维 (X轴宽度与Y轴高度) 弹簧动画逻辑
                 // 媒体已交给左侧实况窗时，主岛按「没有媒体」处理：不重复显示、宽度退回普通内容。
@@ -1639,7 +1766,9 @@ namespace NotchPeninsula
                     if (sinceLastSwitchMs >= 300.0) _stateChangedAtTs = stateNowTs;
                 }
                 double sinceSwitchMs = (stateNowTs - _stateChangedAtTs) * 1000.0 / Stopwatch.Frequency;
-                float transitionAlpha = (float)Math.Clamp(sinceSwitchMs / 300.0, 0, 1);
+                float transitionAlpha = AnimationProfile.AnimationsEnabled
+                    ? (float)Math.Clamp(sinceSwitchMs / 300.0, 0, 1)
+                    : 1f;   // 性能档：状态切换不叠化，直接显示新内容
 
                 // 叠化进度起不来 = 内容整块全透明（布局与命中不受影响，看着就是「宽度在、什么都不显示」）。
                 if (transitionAlpha < 0.031f && stateNowMs - _alphaZeroLogMs >= 2000)
@@ -1671,6 +1800,17 @@ namespace NotchPeninsula
                     nativeWidth = Math.Max(nativeWidth, textWidth + 115f);
                 }
                 nativeWidth = Math.Min(nativeWidth, Renderer.IslandWidthCap); // 岛体总长上限（默认 1920，窄屏按工作区收窄）
+
+                // 待机态与媒体内联态最右侧都常驻一格电量：岛宽必须把这一格算进去，
+                // 否则日期 / 歌词 / 播放按钮会被挤到电量底下。展开面板与组合模式自己排版，不加。
+                if (Renderer.BatteryVisible
+                    && !Renderer.IsMediaExpanded
+                    && !Renderer.CompositeModeEnabled
+                    && (currentActive || Renderer.StandbyDisplayMode == 0))
+                {
+                    float batW = Renderer.BatteryBlockWidth;
+                    if (batW > 0f) nativeWidth += batW + Renderer.BatteryLeadGap;
+                }
 
                 // 插件贴上去只会把面板和岛体一起撑宽，见下面的分支。
                 bool mediaPanel = currentActive && Renderer.IsMediaExpanded;
@@ -1705,7 +1845,7 @@ namespace NotchPeninsula
                 {
                     bool isAwareness = _currentToast?.Awareness != null;
                     expectedTargetWidth = isAwareness
-                        ? Renderer.GetAwarenessWidth(_currentToast!.Awareness!)
+                        ? Renderer.GetAwarenessToastWidth(_currentToast!)
                         : Renderer.GetToastAutoWidth(_currentToast);
                     // 感知条是单行紧凑内容，用自己的高度口径，不跟随可调的 TOAST_HEIGHT。
                     expectedTargetHeight = isAwareness
@@ -1806,7 +1946,7 @@ namespace NotchPeninsula
             // ---- 3. 其它效果 (淡入/音频柱) ----
             double uptime = (frameNow - _appStartTime).TotalSeconds;
             float startupProgress = 1f;
-            if (uptime < 0.6)
+            if (AnimationProfile.AnimationsEnabled && uptime < 0.6)
             {
                 double t = uptime / 0.6;
                 double invT = 1.0 - t;
@@ -2059,6 +2199,29 @@ namespace NotchPeninsula
             return _spectrumBars;
         }
 
+        /// <summary>
+        /// 岛体窗口左上角在屏幕上的 X：目标屏水平居中，加上 Temp_IslandDx 的位移。
+        /// 位移项供截图编排把岛摆到指定像素，未设置时为 0，等同居中。
+        /// 窗口位置与 UpdateLayeredWindow 的目标点必须用同一个值，否则输入命中区与画面错位。
+        /// </summary>
+        private int LayoutLeftX
+            => _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2 + _tempIslandDx;
+
+        /// <summary>截图编排用的整窗纵向位移，0 表示贴在目标屏顶边。</summary>
+        private static readonly int _tempIslandDy = ReadTempIslandOffset("Temp_IslandDy");
+
+        private static readonly int _tempIslandDx = ReadTempIslandOffset("Temp_IslandDx");
+
+        private static int ReadTempIslandOffset(string name)
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\NotchPeninsula");
+                return key?.GetValue(name) is int v ? v : 0;
+            }
+            catch { return 0; }
+        }
+
         /// <param name="likelyChanged">
         /// 本帧画面确定在变（动画 / 叠化 / 悬停）时为 true：跳过整画布逐字节比较直接提交。
         /// 传错只会多传一次，不会少传 —— 静态帧仍然走比较，行为与原来一致。
@@ -2071,8 +2234,8 @@ namespace NotchPeninsula
             var ptDst = new Win32.POINT { x = 0, y = 0 };
 
             if (NeedsMonitorRefresh()) UpdateMonitorBounds();
-            ptDst.x = _cachedMonitorX + (_cachedMonitorWidth - _scaledWidth) / 2;
-            ptDst.y = _cachedMonitorY + (int)(Renderer.IslandBaseY * _dpiScale) + (int)_currentY;
+            ptDst.x = LayoutLeftX;
+            ptDst.y = _cachedMonitorY + (int)(Renderer.IslandBaseY * _dpiScale) + (int)_currentY + _tempIslandDy;
 
             var size = new Win32.SIZE(_scaledWidth, _scaledHeight);
 
@@ -2669,6 +2832,18 @@ namespace NotchPeninsula
                         RequestPanelCollapse();
                         break;
                     }
+
+                case Win32.WM_DEVICECHANGE:
+                    // 设备树变了（拔 / 插 / 就绪态翻转）：让感知采样立刻重查一次。
+                    // 挂在轮询上会漏 —— 用户拔完一两秒就插回去，两次采样都看不到「不在」的中间态。
+                    if (Win32.Low32(wParam) == Win32.DBT_DEVNODES_CHANGED
+                        || Win32.Low32(wParam) == 0x8000)   // DBT_DEVICEARRIVAL
+                    {
+                        SystemAwareness.RequestDeviceRescan();
+                        // 电量也跟着重扫：插上一只鼠标就该马上看到它的电量，不用等 45s 周期。
+                        DeviceBattery.RequestRefresh();
+                    }
+                    break;
 
                 case WM_APPLY_CLICK_THROUGH:
                     {
@@ -3290,7 +3465,7 @@ namespace NotchPeninsula
 
         /// <summary>静默缩放动画时长（岛的出现 / 消失统一 0.5s，toast 也走这一条）。</summary>
         /// <remarks>参数与语义的完整口径见 Core/LiveWindowHost.cs 顶部的「动画总表」。</remarks>
-        private const double SilentScaleDurationSeconds = 0.50;
+        private static double SilentScaleDurationSeconds => AnimationProfile.Duration(0.50);
 
         /// <summary>
         /// 启动首帧还没落地：这一帧直接把缩放写成目标值，不播放大 / 缩小动画。

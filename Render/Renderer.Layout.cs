@@ -273,12 +273,22 @@ namespace NotchPeninsula
         private static void DrawNativeLayout(SKCanvas canvas, MediaController media, bool isHovered, float[]? bars,
             float left, float right, float currentHeight, float textOffsetY, byte alpha)
         {
+            // 媒体态也常驻电量：先在最右画电量格，再把媒体模块的右锚点让进来。
+            // 这样播放按钮 / 频谱不会压在电量上，两者各自留出 16px 内边距。
+            bool mediaBranch = media.IsActive && !SuppressMediaInIsland
+                && (!SilentActive || SilentMode.MediaImportantEnabled);
+            float contentRight = right;
+            if (mediaBranch && !IsMediaExpanded)
+            {
+                float batW = DrawBattery(canvas, right - 16f, currentHeight / 2f + textOffsetY, alpha);
+                if (batW > 0f) contentRight = right - batW - BatteryLeadGap;
+            }
+
             // 拆分绘制逻辑
-            if (media.IsActive && !SuppressMediaInIsland
-                && (!SilentActive || SilentMode.MediaImportantEnabled))
+            if (mediaBranch)
             {
                 DrawMediaControl(canvas, media, isHovered, bars,
-                    new MediaBlockGeometry(left, left + MediaInlineLeadingInset(currentHeight), right),
+                    new MediaBlockGeometry(left, left + MediaInlineLeadingInset(currentHeight), contentRight),
                     currentHeight, textOffsetY, alpha);
             }
             else if (StandbyDisplayMode == 0)
@@ -287,10 +297,16 @@ namespace NotchPeninsula
                 _datePaint.Color = _currentSubTextColor.WithAlpha(alpha);
                 float baselineY = currentHeight / 2f + 5f + textOffsetY;
                 DrawToneText(canvas, _cachedTimeStr, left + 16f, baselineY, _timePaint, alpha);
-                DrawToneText(canvas, _cachedDateStr, right - 16f - _cachedDateWidth, baselineY, _datePaint, alpha, sub: true);
-                // 待机时整条原生内容区（时间 + 日期）都算时钟区域
+
+                // 电量常驻在岛体最右侧；有它就把日期整体左让一格，两者不会叠在一起。
+                float dateRight = right - 16f;
+                float batW = DrawBattery(canvas, dateRight, currentHeight / 2f + textOffsetY, alpha);
+                if (batW > 0f) dateRight -= batW + BatteryLeadGap;
+
+                DrawToneText(canvas, _cachedDateStr, dateRight - _cachedDateWidth, baselineY, _datePaint, alpha, sub: true);
+                // 待机时整条原生内容区（时间 + 日期）都算时钟区域；右侧那格电量属于自己，不算进时钟热区。
                 _hitDraft.ClockL = left + 16f;
-                _hitDraft.ClockR = right - 16f;
+                _hitDraft.ClockR = dateRight;
             }
             else if (StandbyDisplayMode == 1)
             {

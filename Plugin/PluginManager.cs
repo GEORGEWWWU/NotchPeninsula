@@ -380,7 +380,9 @@ public sealed class PluginManager
 
     private IReadOnlyList<DisplayItem> BuildDisplayItems(bool silent)
     {
-        int version = ChangeVersion;
+        // 系统感知总开关决定「电量 / 电源」这一行出不出现，必须并进缓存版本，
+        // 否则总开关一关，设置页还拿着旧列表继续显示那一行。
+        int version = unchecked(ChangeVersion * 2 + (SystemAwareness.UserEnabled ? 1 : 0));
         lock (_displayItemsLock)
         {
             var cached = silent ? _silentDisplayItemsCache : _displayItemsCache;
@@ -415,9 +417,10 @@ public sealed class PluginManager
 
                 if (BuiltinWidgets.IsBuiltin(key))
                 {
-                    // 静默模式只保留「消息通知」这一项系统内容（状态跟随通用设置的总开关），
-                    // 时间日期 / 资源占用 / 媒体控制器没有「重要信息」概念，不出现在这里。
-                    if (silent) continue;
+                    // 事件型感知项（铃声 / 输入法 / 设备）没有常驻形态：它们归「系统感知通知」总开关，
+                    // 不出现在「显示内容」里，否则勾上以后用户会以为岛上该一直显示点什么。
+                    if (silent || BuiltinWidgets.IsAwarenessEventOnly(key)) continue;
+                    if (HiddenByAwarenessMaster(key)) continue;
                     list.Add(new DisplayItem
                     {
                         Key = key,
@@ -448,7 +451,7 @@ public sealed class PluginManager
             if (!silent)
             {
                 foreach (var b in BuiltinWidgets.Default)
-                    if (!list.Any(x => string.Equals(x.Key, b, StringComparison.OrdinalIgnoreCase)))
+                    if (!HiddenByAwarenessMaster(b) && !list.Any(x => string.Equals(x.Key, b, StringComparison.OrdinalIgnoreCase)))
                         list.Add(new DisplayItem
                         {
                             Key = b,
@@ -609,10 +612,26 @@ public sealed class PluginManager
     private static bool ContainsMarker(string? value, string marker)
         => !string.IsNullOrEmpty(value) && value.Contains(marker, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// 系统感知总开关关掉时，「电量 / 电源」这一行整行隐藏（不是把它取消勾选）：
+    /// 它是唯一有常驻形态的感知项，总开关关着岛上永远不会画它，留着勾选框只会误导。
+    /// 分类本身的勾选值原样保留，重开总开关就恢复原样。
+    /// </summary>
+    private static bool HiddenByAwarenessMaster(string key)
+        => !SystemAwareness.UserEnabled
+           && string.Equals(BuiltinWidgets.AwarenessCategory(key), "power", StringComparison.OrdinalIgnoreCase);
+
     private static string BuiltinName(string key)
     {
         if (string.Equals(key, BuiltinWidgets.Clock, StringComparison.OrdinalIgnoreCase)) return "时间日期";
         if (string.Equals(key, BuiltinWidgets.Hardware, StringComparison.OrdinalIgnoreCase)) return "资源占用检测";
+        if (BuiltinWidgets.IsAwarenessBuiltin(key))
+        {
+            string cat = BuiltinWidgets.AwarenessCategory(key);
+            foreach (var c in NotchPeninsula.SystemAwareness.BuiltinCategories)
+                if (string.Equals(c.Key, cat, StringComparison.OrdinalIgnoreCase)) return c.Name;
+            return "系统感知";
+        }
         return "媒体控制器(含频谱)";
     }
 
@@ -630,6 +649,12 @@ public sealed class PluginManager
 
         if (BuiltinWidgets.IsBuiltin(key))
         {
+            if (BuiltinWidgets.IsAwarenessBuiltin(key))
+            {
+                NotchPeninsula.SystemAwareness.SetCategoryEnabled(BuiltinWidgets.AwarenessCategory(key), shown);
+                RaiseChanged();
+                return;
+            }
             if (string.Equals(key, BuiltinWidgets.Clock, StringComparison.OrdinalIgnoreCase))
             {
                 Renderer.CompShowDateTime = shown;
@@ -770,6 +795,8 @@ public sealed class PluginManager
     {
         if (string.Equals(id, BuiltinWidgets.Clock, StringComparison.OrdinalIgnoreCase)) return Renderer.CompShowDateTime;
         if (string.Equals(id, BuiltinWidgets.Hardware, StringComparison.OrdinalIgnoreCase)) return Renderer.CompShowHardware;
+        if (BuiltinWidgets.IsAwarenessBuiltin(id))
+            return NotchPeninsula.SystemAwareness.IsCategoryEnabled(BuiltinWidgets.AwarenessCategory(id));
         return Renderer.CompShowMedia; // 媒体控制器
     }
 
@@ -820,6 +847,14 @@ public sealed class PluginManager
             {
                 _order.InsertRange(0, missingBuiltin);
                 changed = true;
+            }
+
+            // 事件型感知项改用总开关后不再常驻清单：把顺序里残留的旧条目摘掉，
+            // 否则清单里会留一行看不见的空位，拖动时还会莫名跳过一格。
+            foreach (var gone in Plugins.BuiltinWidgets.AwarenessEventOnly)
+            {
+                if (_order.RemoveAll(x => string.Equals(x, gone, StringComparison.OrdinalIgnoreCase)) > 0)
+                    changed = true;
             }
 
             // ③ 新发现的插件追加到末尾

@@ -13,12 +13,38 @@ public static class BuiltinWidgets
     public const string Media = "builtin.media";        // 媒体控制器
     public const string Toast = "builtin.toast";        // 消息通知（只出现在静默模式设置里，不参与岛内顺序）
 
-    public static readonly string[] Default = { Clock, Hardware, Media };
+    // P5：系统感知内置项。电量是常驻组件（岛上一直显示），其余三项只在事件发生时弹感知条，
+    // 统一由「通用设置 → 系统感知通知」那一个总开关控制，不再各占一行「显示内容」。
+    public const string AwarenessVolume = "builtin.aware.volume";
+    public const string AwarenessInput = "builtin.aware.input";
+    public const string AwarenessDevice = "builtin.aware.device";
+    public const string AwarenessPower = "builtin.aware.power";
+
+    /// <summary>只以感知条形式出现的三项：没有常驻形态，不进「显示内容」清单。</summary>
+    public static readonly string[] AwarenessEventOnly =
+        { AwarenessVolume, AwarenessInput, AwarenessDevice };
+
+    public static bool IsAwarenessEventOnly(string id)
+        => !string.IsNullOrEmpty(id)
+        && Array.Exists(AwarenessEventOnly, x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+
+    public static readonly string[] Default = { Clock, Hardware, Media, AwarenessPower };
 
     public static bool IsBuiltin(string id)
         => string.Equals(id, Clock, StringComparison.OrdinalIgnoreCase)
         || string.Equals(id, Hardware, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(id, Media, StringComparison.OrdinalIgnoreCase);
+        || string.Equals(id, Media, StringComparison.OrdinalIgnoreCase)
+        || IsAwarenessBuiltin(id);
+
+    /// <summary>是否系统感知内置项（对应 Category：volume/input/device/power）。</summary>
+    public static bool IsAwarenessBuiltin(string id)
+        => !string.IsNullOrEmpty(id) && id.StartsWith("builtin.aware.", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>builtin.aware.xxx 的 xxx 部分 = SystemAwareness 的分类键。</summary>
+    public static string AwarenessCategory(string id)
+        => IsAwarenessBuiltin(id) && id.Length > "builtin.aware.".Length
+            ? id["builtin.aware.".Length..].ToLowerInvariant()
+            : "";
 }
 
 public sealed class PluginHost

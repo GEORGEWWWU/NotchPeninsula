@@ -13,7 +13,7 @@ namespace NotchPeninsula
         // 参数口径见 Core/LiveWindowHost.cs 顶部的「动画总表」（侧栏折叠 200ms / TabEase）。
         private const float SIDEBAR_EXPANDED_W = 160f;
         private const float SIDEBAR_COLLAPSED_W = 60f;
-        private const float SIDEBAR_ANIM_MS = 200f;
+        private static float SIDEBAR_ANIM_MS => AnimationProfile.Duration(200f);
 
         // 初值给展开态：真正该多少由首帧 TickSidebarWidthAnim 按设置落到目标（拍一帧即可，不播动画）。
         private float _sidebarW = SIDEBAR_EXPANDED_W;

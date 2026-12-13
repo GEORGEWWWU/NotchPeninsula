@@ -372,6 +372,9 @@ namespace NotchPeninsula
         // 鼠标左键按下：整窗点击分派。
         private void OnLeftButtonDown(IntPtr hwnd, int clickX, int clickY)
         {
+            // 分镜 / 新手引导覆盖层最优先：它在最上层，下面的界面一律不响应。
+            if (IntroOverlayActive) { IntroOverlayClick(clickX, clickY); return; }
+
             // 弹窗是模态的：期间任何点击只归弹窗，不让下层先吃一口。
             // 之前只在 `_selectedTab == 6/7` 分支里判，导致点弹窗时侧栏切页、顶栏最小化 / 关闭
             // 这些更靠前的分支照样能命中 —— 表现就是「弹窗还开着，后面的界面却动了」。
@@ -785,11 +788,19 @@ namespace NotchPeninsula
                     catch { /* 防止没装浏览器的极端环境崩溃 */ }
                 }
             }
+            else if (_selectedTab == 0 && AdminHelper.IsRunningAsAdmin && _elevatedRadioHovered)
+            {
+                // 提权自启：切换偏好并按新方式重建自启（管理员专属）。
+                bool next = !AdminHelper.ElevatedAutoStartRequested;
+                NotchWindow.SetElevatedAutoStart(next, false);
+                _isAutoStartEnabled = NotchWindow.IsAutoStartEnabled();
+                Render();
+            }
             else if (_toggleHovered)
             {
                 bool newState = !_isAutoStartEnabled;
                 NotchWindow.ToggleAutoStart(newState, false);
-                _isAutoStartEnabled = newState;
+                _isAutoStartEnabled = NotchWindow.IsAutoStartEnabled();
                 Render();
             }
             else if (_toastToggleHovered)
@@ -823,6 +834,13 @@ namespace NotchPeninsula
             else if (_fontResetHovered)
             {
                 ResetCustomFont();
+            }
+            else if (_selectedTab == 0 && _animLevelHovered >= 0)
+            {
+                // 动画档位：立刻生效并持久化；性能档下各处时长经 AnimationProfile 一帧走完。
+                AnimationProfile.Level = _animLevelHovered;
+                Program.SaveSetting(AnimationProfile.SettingKey, AnimationProfile.Level);
+                Render();
             }
             else if (_mediaToggleHovered)
             {

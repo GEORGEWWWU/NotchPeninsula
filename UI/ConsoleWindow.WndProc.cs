@@ -270,9 +270,20 @@ namespace NotchPeninsula
             bool newHoveredMarketUpdateAll = false;
             bool newFontPickHovered = false;
             bool newFontResetHovered = false;
+            int newAnimLevelHovered = -1;
+            bool newElevatedRadioHovered = false;
 
             if (_selectedTab == 0) // 通用设置
             {
+                // 提权自启单选（仅管理员可见）：圆点 + 标签整体命中
+                if (AdminHelper.IsRunningAsAdmin)
+                {
+                    float cx = ElevatedRadioCx, cy = ElevatedRadioCy;
+                    float labelRight = cx - ELEVATED_RADIO_D / 2f - ELEVATED_RADIO_GAP;
+                    if (x >= labelRight - ELEVATED_LABEL_W - 4f && x <= cx + ELEVATED_RADIO_D / 2f + 2f
+                        && y >= cy - ELEVATED_RADIO_D / 2f - 2f && y <= cy + ELEVATED_RADIO_D / 2f + 2f)
+                        newElevatedRadioHovered = true;
+                }
                 // 开机自启
                 if (x >= LeftColumnRight - 62 && x <= LeftColumnRight - 14 && y >= TITLE_BAR_HEIGHT + 32 && y <= TITLE_BAR_HEIGHT + 52)
                     newToggleHovered = true;
@@ -366,6 +377,11 @@ namespace NotchPeninsula
                     if (x >= FONT_PICK_X && x <= FONT_PICK_X + FONT_PICK_W) newFontPickHovered = true;
                     if (x >= FONT_RESET_X && x <= FONT_RESET_X + FONT_RESET_W) newFontResetHovered = true;
                 }
+
+                // 动画档位分段
+                float animSegY = TITLE_BAR_HEIGHT + ANIM_CARD_Y + (TOGGLE_CARD_H - ANIM_SEG_H) / 2f;
+                if (x >= AnimSegX && x <= AnimSegX + ANIM_SEG_W && y >= animSegY && y <= animSegY + ANIM_SEG_H)
+                    newAnimLevelHovered = SegmentIndexAt(AnimLevelLabels, ANIM_SEG_W, fitLabels: true, x - AnimSegX);
             }
             else if (_selectedTab == 1) // 显示设置
             {
@@ -978,6 +994,7 @@ namespace NotchPeninsula
                 newHoveredMarketSortIndex != _hoveredMarketSortIndex ||
                 newHoveredMarketSortBox != _hoveredMarketSortBox ||
                 newFontPickHovered != _fontPickHovered || newFontResetHovered != _fontResetHovered ||
+                newAnimLevelHovered != _animLevelHovered || newElevatedRadioHovered != _elevatedRadioHovered ||
                 newAboutExportHovered != _aboutExportHovered
                 || newCacheCleanHovered != _cacheCleanHovered
                 )
@@ -1083,6 +1100,8 @@ namespace NotchPeninsula
                 _hoveredMarketSortBox = newHoveredMarketSortBox;
                 _fontPickHovered = newFontPickHovered;
                 _fontResetHovered = newFontResetHovered;
+                _animLevelHovered = newAnimLevelHovered;
+                _elevatedRadioHovered = newElevatedRadioHovered;
 
                 int newDisplayHoverRow = newHoveredDisplayRow != -1 ? newHoveredDisplayRow
                     : (newHoveredDisplayMoveUp != -1 ? newHoveredDisplayMoveUp : newHoveredDisplayMoveDown);
