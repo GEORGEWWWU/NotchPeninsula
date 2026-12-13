@@ -1,27 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="370" viewBox="0 0 960 370" role="img" aria-labelledby="title desc">
   <title id="title">NotchPeninsula Star History</title>
-  <desc id="desc">Cumulative currently active GitHub stars through 2026-12-12. Total: 0.</desc>
+  <desc id="desc">Cumulative currently active GitHub stars through 2026-12-13. Total: 290.</desc>
   <rect width="960" height="370" rx="18" fill="#f4f8fc"/>
   <g font-family="system-ui, sans-serif">
     <text x="32" y="46" fill="#142b46" font-weight="700" font-size="24">Star History</text>
     <text x="32" y="73" fill="#4a617a" font-size="15">NotchPeninsula · Cumulative stars (UTC+8)</text>
-    <text x="916" y="51" text-anchor="end" fill="#1556a0" font-weight="700" font-size="21">0 stars</text>
+    <text x="916" y="51" text-anchor="end" fill="#1556a0" font-weight="700" font-size="21">290 stars</text>
     <g fill="#4a617a" font-size="13">
     <path d="M 78 323 H 916" stroke="#dbe5ef"/>
     <text x="64" y="328" text-anchor="end">0</text>
     <path d="M 78 268 H 916" stroke="#dbe5ef"/>
-    <text x="64" y="273" text-anchor="end">1</text>
+    <text x="64" y="273" text-anchor="end">73</text>
     <path d="M 78 213 H 916" stroke="#dbe5ef"/>
-    <text x="64" y="218" text-anchor="end">2</text>
+    <text x="64" y="218" text-anchor="end">146</text>
     <path d="M 78 158 H 916" stroke="#dbe5ef"/>
-    <text x="64" y="163" text-anchor="end">3</text>
+    <text x="64" y="163" text-anchor="end">219</text>
     <path d="M 78 103 H 916" stroke="#dbe5ef"/>
-    <text x="64" y="108" text-anchor="end">4</text>
-    <text x="78.00" y="349" text-anchor="middle">2026-12-11</text>
-    <text x="916.00" y="349" text-anchor="middle">2026-12-12</text>
+    <text x="64" y="108" text-anchor="end">292</text>
+    <text x="78.00" y="349" text-anchor="middle">2026-08-24</text>
+    <text x="289.39" y="349" text-anchor="middle">2026-09-21</text>
+    <text x="500.77" y="349" text-anchor="middle">2026-10-19</text>
+    <text x="704.61" y="349" text-anchor="middle">2026-11-15</text>
+    <text x="916.00" y="349" text-anchor="middle">2026-12-13</text>
     </g>
   </g>
-  <path d="M 78 323 H 916 V 323 H 78 Z" fill="#d9eafb"/>
-  <path d="M 78 323 H 916" fill="none" stroke="#2368b5" stroke-width="2.5" stroke-linejoin="round"/>
-  <circle cx="916" cy="323.00" r="4" fill="#2368b5"/>
+  <path d="M 78 323 H 85.55 V 322.25 H 93.10 V 321.49 H 138.40 V 320.74 H 145.95 V 316.22 H 153.50 V 313.96 H 161.05 V 310.95 H 168.59 V 304.16 H 176.14 V 298.89 H 183.69 V 297.38 H 191.24 V 293.62 H 198.79 V 292.11 H 213.89 V 289.10 H 221.44 V 286.84 H 228.99 V 286.08 H 236.54 V 283.82 H 244.09 V 277.79 H 251.64 V 275.53 H 259.19 V 274.03 H 266.74 V 272.52 H 274.29 V 269.51 H 281.84 V 266.49 H 289.39 V 264.99 H 296.94 V 262.73 H 304.49 V 261.22 H 312.04 V 260.47 H 319.59 V 255.95 H 327.14 V 250.67 H 334.68 V 247.66 H 342.23 V 246.90 H 349.78 V 241.63 H 357.33 V 238.62 H 364.88 V 231.08 H 372.43 V 227.32 H 379.98 V 225.81 H 387.53 V 221.29 H 395.08 V 219.03 H 402.63 V 215.26 H 417.73 V 213.00 H 425.28 V 209.99 H 432.83 V 208.48 H 440.38 V 206.22 H 447.93 V 201.70 H 455.48 V 200.95 H 463.03 V 197.93 H 470.58 V 194.92 H 478.13 V 191.90 H 485.68 V 189.64 H 493.23 V 187.38 H 500.77 V 185.88 H 508.32 V 185.12 H 515.87 V 183.62 H 523.42 V 180.60 H 530.97 V 176.08 H 538.52 V 174.58 H 546.07 V 173.07 H 553.62 V 170.81 H 561.17 V 169.30 H 568.72 V 167.04 H 576.27 V 164.03 H 583.82 V 163.27 H 591.37 V 161.77 H 614.02 V 161.01 H 621.57 V 157.25 H 629.12 V 154.23 H 636.67 V 153.48 H 644.22 V 151.22 H 659.32 V 146.70 H 666.86 V 139.16 H 674.41 V 136.90 H 681.96 V 133.14 H 689.51 V 130.88 H 697.06 V 126.36 H 704.61 V 124.85 H 712.16 V 119.58 H 719.71 V 118.07 H 727.26 V 115.81 H 734.81 V 114.30 H 749.91 V 113.55 H 772.56 V 112.04 H 780.11 V 110.53 H 795.21 V 109.78 H 863.15 V 109.03 H 870.70 V 107.52 H 878.25 V 106.77 H 893.35 V 106.01 H 900.90 V 105.26 H 916.00 V 104.51 H 916 V 323 H 78 Z" fill="#d9eafb"/>
+  <path d="M 78 323 H 85.55 V 322.25 H 93.10 V 321.49 H 138.40 V 320.74 H 145.95 V 316.22 H 153.50 V 313.96 H 161.05 V 310.95 H 168.59 V 304.16 H 176.14 V 298.89 H 183.69 V 297.38 H 191.24 V 293.62 H 198.79 V 292.11 H 213.89 V 289.10 H 221.44 V 286.84 H 228.99 V 286.08 H 236.54 V 283.82 H 244.09 V 277.79 H 251.64 V 275.53 H 259.19 V 274.03 H 266.74 V 272.52 H 274.29 V 269.51 H 281.84 V 266.49 H 289.39 V 264.99 H 296.94 V 262.73 H 304.49 V 261.22 H 312.04 V 260.47 H 319.59 V 255.95 H 327.14 V 250.67 H 334.68 V 247.66 H 342.23 V 246.90 H 349.78 V 241.63 H 357.33 V 238.62 H 364.88 V 231.08 H 372.43 V 227.32 H 379.98 V 225.81 H 387.53 V 221.29 H 395.08 V 219.03 H 402.63 V 215.26 H 417.73 V 213.00 H 425.28 V 209.99 H 432.83 V 208.48 H 440.38 V 206.22 H 447.93 V 201.70 H 455.48 V 200.95 H 463.03 V 197.93 H 470.58 V 194.92 H 478.13 V 191.90 H 485.68 V 189.64 H 493.23 V 187.38 H 500.77 V 185.88 H 508.32 V 185.12 H 515.87 V 183.62 H 523.42 V 180.60 H 530.97 V 176.08 H 538.52 V 174.58 H 546.07 V 173.07 H 553.62 V 170.81 H 561.17 V 169.30 H 568.72 V 167.04 H 576.27 V 164.03 H 583.82 V 163.27 H 591.37 V 161.77 H 614.02 V 161.01 H 621.57 V 157.25 H 629.12 V 154.23 H 636.67 V 153.48 H 644.22 V 151.22 H 659.32 V 146.70 H 666.86 V 139.16 H 674.41 V 136.90 H 681.96 V 133.14 H 689.51 V 130.88 H 697.06 V 126.36 H 704.61 V 124.85 H 712.16 V 119.58 H 719.71 V 118.07 H 727.26 V 115.81 H 734.81 V 114.30 H 749.91 V 113.55 H 772.56 V 112.04 H 780.11 V 110.53 H 795.21 V 109.78 H 863.15 V 109.03 H 870.70 V 107.52 H 878.25 V 106.77 H 893.35 V 106.01 H 900.90 V 105.26 H 916.00 V 104.51 H 916" fill="none" stroke="#2368b5" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="916" cy="104.51" r="4" fill="#2368b5"/>
 </svg>
