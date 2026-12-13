@@ -68,8 +68,8 @@ public partial class ConsoleWindow
 
         var items = DragList;
         if (row < 0 || row >= items.Count) return false;
-        // 内置项（时间日期 / 资源占用 / 媒体控制器）不参与排序。
-        if (items[row].IsBuiltin) return false;
+        // 内置项与插件项在 _order 里是同一类条目，MoveDisplay 走完全相同的落盘 / 推送路径，
+        // 所以内置项照样可以长按拖动，不做例外。
 
         _displayDragPendingRow = row;
         _displayDragRow = row;

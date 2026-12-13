@@ -6,16 +6,93 @@ using Microsoft.Win32;
 namespace NotchPeninsula
 {
     /// <summary>
-    /// 首次启动引导：灵动岛起来之前跑一遍的独立向导窗口（自绘 layered 窗口，圆角 + 投影，横版）。
-    /// 写入的注册表键与设置窗口完全一致，所以"引导里设置过" == "在设置窗口里设置过"，
-    /// 之后随便在设置窗口改都互不冲突。不碰任何岛体核心代码。
+    /// 新手引导。两种运行形态共用同一套卡片绘制与交互逻辑：
+    /// ① <b>内嵌</b>（当前默认）：由设置窗口把卡片画到自己的画布上，引导不单独开窗；
+    /// ② <b>独立窗口</b>：早期形态，仍保留给 -onboard 自测路径。
+    /// 写入的注册表键与设置窗口完全一致，所以"引导里设置过" == "在设置窗口里设置过"。
     ///
-    /// 防卡死：整个向导跑在自己的 STA 后台线程上，主线程只做「等 + 看门狗」——
+    /// 防卡死（独立窗口形态）：向导跑在自己的 STA 后台线程上，主线程只做「等 + 看门狗」——
     /// ① 窗口迟迟建不出来、② 心跳停摆（消息循环/绘制卡住）、③ 线程内任何未捕获异常，
     /// 三种情况都会立刻放弃引导、继续正常启动流程。IsBackground 保证即使线程真的死住也不拦进程退出。
+    /// 内嵌形态没有自己的线程与窗口，卡死风险由设置窗口本身承担。
     /// </summary>
     internal sealed class OnboardingWindow
     {
+        // 内嵌形态：由设置窗口直接驱动绘制 / 命中，不建窗口也不建缓冲区。
+        private readonly bool _embedded;
+
+        /// <summary>卡片尺寸（DIP）：内嵌方按它算居中位置。</summary>
+        internal const float EmbeddedCardW = CARD_W;
+        internal const float EmbeddedCardH = CARD_H;
+
+        /// <summary>用户已走完 / 关闭引导。</summary>
+        internal bool IsFinished => _done;
+
+        /// <summary>创建一个内嵌形态的引导：只初始化状态与偏好，不创建任何窗口。</summary>
+        internal static OnboardingWindow CreateEmbedded() => new(embedded: true);
+
+        /// <summary>推进一帧动画（入场 / 步骤切换 / 分段滑块）。返回 true 表示需要重绘。</summary>
+        internal bool TickEmbedded()
+        {
+            long now = Environment.TickCount64;
+            float dt = Math.Clamp(now - _lastFrame, 0, 100);
+            _lastFrame = now;
+            return AdvanceAnimation(dt);
+        }
+
+        /// <summary>
+        /// 把卡片画到宿主的画布上：卡片左上角落在 (ox, oy)，按 scale 缩放。
+        /// 不画投影（宿主窗口本身已有底色，内嵌卡片不需要浮起感）。
+        /// </summary>
+        internal void RenderEmbedded(SKCanvas canvas, float ox, float oy, float scale)
+        {
+            _introEase = EaseOut(_introT);
+            _stepEase = EaseOut(_stepT);
+
+            canvas.Save();
+            canvas.Translate(ox, oy);
+            canvas.Scale(scale);
+
+            _hits.Clear();
+            DrawCard(canvas);
+
+            canvas.Restore();
+        }
+
+        /// <summary>命中测试：坐标是卡片局部坐标（已由宿主反变换）。</summary>
+        internal (int Act, int Val) HitTestEmbedded(float localX, float localY)
+        {
+            for (int i = _hits.Count - 1; i >= 0; i--)
+                if (_hits[i].Rect.Contains(localX, localY)) return (_hits[i].Act, _hits[i].Val);
+            return (-1, -1);
+        }
+
+        /// <summary>内嵌形态的点击分派。返回 true 表示这次点击被引导吃掉了。</summary>
+        internal bool ClickEmbedded(float localX, float localY)
+        {
+            var (act, val) = HitTestEmbedded(localX, localY);
+            if (act == -1) return false;
+            DispatchAction(act, val);
+            return true;
+        }
+
+        /// <summary>内嵌形态的键盘：ESC 关闭引导，回车 / 空格进入下一步。</summary>
+        internal void KeyEmbedded(int vk)
+        {
+            if (vk == Win32.VK_ESCAPE) Finish();
+            else if (vk == Win32.VK_RETURN || vk == Win32.VK_SPACE) Advance();
+        }
+
+        /// <summary>内嵌形态的悬停更新。返回 true 表示悬停态变了、要重绘。</summary>
+        internal bool HoverEmbedded(float localX, float localY)
+        {
+            var (act, val) = HitTestEmbedded(localX, localY);
+            if (act == _hoverAct && val == _hoverVal) return false;
+            _hoverAct = act;
+            _hoverVal = val;
+            return true;
+        }
+
         private const string ClassName = "NPSOnboardingClass";
         private const string RegValue = "OnboardedVersion";
         private const int PM_REMOVE = 0x0001;
@@ -211,6 +288,58 @@ namespace NotchPeninsula
             }
         }
 
+        /// <summary>内嵌形态收尾：只释放自己建的图像，不碰宿主窗口。</summary>
+        internal void DisposeEmbedded()
+        {
+            _logoTileImg?.Dispose(); _logoTileImg = null;
+            _logoBmp?.Dispose(); _logoBmp = null;
+        }
+
+        /// <summary>
+        /// 本进程是否该在设置窗口内显示新手引导。
+        /// 只做判定、不起线程也不建窗口；<c>-onboard-selftest=*</c> 仍然交给独立窗口形态自测。
+        /// </summary>
+        public static bool ShouldShowEmbedded(string[] args)
+        {
+            bool force;
+            try { force = Array.Exists(args, a => string.Equals(a, "-onboard", StringComparison.OrdinalIgnoreCase)); }
+            catch { force = false; }
+
+            if (force)
+            {
+                bool selftest = false;
+                try
+                {
+                    foreach (var a in args)
+                    {
+                        if (a == "-onboard-selftest=crash" || a == "-onboard-selftest=hang"
+                            || a == "-onboard-selftest=nocreate") selftest = true;
+                    }
+                }
+                catch { }
+
+                if (selftest)
+                {
+                    // 自测验的是「独立窗口 + 看门狗」，仍走老路径。
+                    ShowIfNeeded(args);
+                    return false;
+                }
+            }
+
+            try
+            {
+                var prev = OnboardedVersion;
+                if (!force && prev != null) return false;
+                _reason = force ? "-onboard 强制" : "首次安装（注册表无标记）";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("[引导] 首次运行判定失败，跳过引导", ex);
+                return false;
+            }
+        }
+
         private static void ThreadBody()
         {
             try
@@ -230,8 +359,26 @@ namespace NotchPeninsula
 
         // ═══════════════════════ 窗口与消息循环 ═══════════════════════
 
-        private OnboardingWindow()
+        private OnboardingWindow(bool embedded = false)
         {
+            _embedded = embedded;
+
+            if (embedded)
+            {
+                // 内嵌形态：不建窗口、不建缓冲区、不挂看门狗。
+                // 只把偏好读进来，入场动画照常从 0 开始，绘制交给宿主窗口。
+                _wndProc = _staticWndProc;
+                _dpi = Win32.GetDpiForSystem() / 96f;
+                _pxW = (int)MathF.Round(WIN_W * _dpi);
+                _pxH = (int)MathF.Round(WIN_H * _dpi);
+                LoadInitialValues();
+                _introStart = Environment.TickCount64;
+                _stepStart = _introStart;
+                _lastFrame = _introStart;
+                Logger.Info($"[引导] 已在设置窗口内嵌开启（版本 {CurrentVersion}，卡片 {CARD_W:0}×{CARD_H:0}）");
+                return;
+            }
+
             _self = this;
             if (_selfTest == 1) throw new Exception("自测：故意让引导构造崩溃");
             _wndProc = _staticWndProc;
@@ -523,7 +670,12 @@ namespace NotchPeninsula
         {
             var (act, val) = HitTest(lParam);
             if (act == -1) return;
+            DispatchAction(act, val);
+        }
 
+        /// <summary>命中后的动作分派：独立窗口与内嵌形态共用同一套语义。</summary>
+        private void DispatchAction(int act, int val)
+        {
             switch (act)
             {
                 case ACT_CLOSE: Finish(); return;

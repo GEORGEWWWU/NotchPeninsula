@@ -1,5 +1,6 @@
 using Windows.UI.Notifications;
 using Windows.UI.Notifications.Management;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using SkiaSharp;
@@ -726,8 +727,11 @@ namespace NotchPeninsula
 
         public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(4);
 
-        /// <summary>非 null = 系统感知事件条（专用绘制，不展示通知头像/按钮）。</summary>
+        /// <summary>非 null = 系统感知事件条（专用绘制，不展示通知头像/按钮）。单条时的事件。</summary>
         public SystemAwarenessEvent? Awareness { get; set; }
+
+        /// <summary>同一批横排展示的感知事件（≥1 条）。非 null 时优先于 <see cref="Awareness"/>。</summary>
+        public List<SystemAwarenessEvent>? AwarenessBatch { get; set; }
 
         public Action? OnClick { get; set; }
 

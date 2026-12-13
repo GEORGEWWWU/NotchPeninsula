@@ -433,11 +433,26 @@ namespace NotchPeninsula
             Win32.TimeBeginPeriod(1);                   // 15ms 的 Sleep 不至于被系统 tick 拉成 ~31ms
             try
             {
+                // 按**绝对时间**排帧，而不是「睡固定时长再发」：
+                // Sleep 偶尔会被系统多塞一个 15.6ms tick（实测 33ms 请求跑出 47ms），
+                // 固定睡眠会把这 14ms 一直累积下去，动画每几帧顿一次；累积到相位里就自己补回来。
+                long next = Environment.TickCount64;
                 while (true)
                 {
                     lock (_animSync) { if (!_animWant) { _animThread = null; return; } }
+
+                    int interval = _introTickSlow ? INTRO_TICK_MS : ANIM_TICK_MS;
+                    next += interval;
+
+                    // 分段睡到最后期限：一次 Sleep 整段会被 tick 粒度向上取整，拆开就能贴着目标时刻醒。
+                    long wait;
+                    while ((wait = next - Environment.TickCount64) > 0)
+                        Thread.Sleep((int)Math.Min(wait, 4));
+
+                    // 落后超过两帧说明被别的活抢占了，重置相位 —— 不能连发一串补帧。
+                    if (Environment.TickCount64 - next > interval * 2) next = Environment.TickCount64;
+
                     Win32.PostMessage(_hwnd, WM_ANIM_TICK, IntPtr.Zero, IntPtr.Zero);
-                    Thread.Sleep(ANIM_TICK_MS);
                 }
             }
             finally
@@ -465,6 +480,9 @@ namespace NotchPeninsula
             if (_tabSlideT < 1f) animating = true;
             // 侧栏宽度动画同理：还在滑就继续供帧。
             if (SidebarAnimating) animating = true;
+
+            // 分镜 / 引导覆盖层还在播：它自己就是唯一的动画源，继续供帧。
+            if (TickIntroOverlay()) animating = true;
 
             // 否则会停在 0.99 那种「差一点点」的状态上。
             Render();
@@ -693,6 +711,28 @@ namespace NotchPeninsula
         private void RenderTabGeneral(SKCanvas canvas)
         {
             DrawToggleCard(canvas, CARD_TOP_Y, "开机自启", "跟随系统启动自动运行该程序", _isAutoStartEnabled, _toggleHovered, leftColumn: true);
+            // 提权自启单选：仅管理员运行时可见，画在「开机自启」卡标题行的开关左侧。
+            if (AdminHelper.IsRunningAsAdmin)
+            {
+                float cx = ElevatedRadioCx, cy = ElevatedRadioCy;
+                bool on = AdminHelper.ElevatedAutoStartRequested;
+                _dynamicStrokePaint.Color = on || _elevatedRadioHovered ? AccentText : Neutral(140);
+                _dynamicStrokePaint.StrokeWidth = 1.5f;
+                canvas.DrawCircle(cx, cy, ELEVATED_RADIO_D / 2f, _dynamicStrokePaint);
+                if (on)
+                {
+                    _dynamicFillPaint.Color = AccentText;
+                    canvas.DrawCircle(cx, cy, ELEVATED_RADIO_D / 2f - 3f, _dynamicFillPaint);
+                }
+                _dynamicTextPaint.Color = on ? AccentText : Neutral(160);
+                _dynamicTextPaint.TextAlign = SKTextAlign.Right;
+                _dynamicTextPaint.TextSize = 12f;
+                canvas.DrawText(ElevatedRadioLabel, cx - ELEVATED_RADIO_D / 2f - ELEVATED_RADIO_GAP,
+                    cy + 4f, _dynamicTextPaint);
+                _dynamicTextPaint.TextAlign = SKTextAlign.Left;
+                _dynamicTextPaint.TextSize = 13f;
+                _dynamicStrokePaint.StrokeWidth = 1f;
+            }
             // 灵动岛置顶（与下方消息通知整组互换位置）
             DrawToggleCard(canvas, TOPMOST_CARD_Y, "灵动岛置顶", "开启后刘海将始终保持在其他窗口最上层", NotchWindow.IsTopmostEnabled, _topmostToggleHovered, leftColumn: true);
             //    分隔线 +TOAST_SEP_Y (222)
@@ -778,6 +818,27 @@ namespace NotchPeninsula
 
             DrawFontButton(_fontPickHovered, "选择字体", FONT_PICK_X, FONT_PICK_W);
             DrawFontButton(_fontResetHovered, "重置", FONT_RESET_X, FONT_RESET_W);
+
+            // 动画档位：效果为主全开 / 默认维持既有动画 / 性能为主取消全部动画及分镜。
+            var animCard = new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + ANIM_CARD_Y, LeftColumnRight, TITLE_BAR_HEIGHT + ANIM_CARD_Y + TOGGLE_CARD_H);
+            DrawSettingsCard(canvas, animCard);
+            canvas.DrawText("动画档位", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
+            string animSub = AnimationProfile.Level switch
+            {
+                AnimationProfile.Effects => "全动画 + 开场分镜",
+                AnimationProfile.Performance => "关闭全部动画",
+                _ => "精简开场分镜"
+            };
+            _subTextPaint.Color = SecondaryText;
+            // 分段控件加宽后，说明文字只允许写到它左边，避免被盖掉半句
+            canvas.Save();
+            canvas.ClipRect(new SKRect(CONTENT_TEXT_X, animCard.Top, AnimSegX - 10f, animCard.Bottom));
+            canvas.DrawText(animSub, CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE + ROW_SUB_OFFSET, _subTextPaint);
+            canvas.Restore();
+            _subTextPaint.Color = SecondaryText;
+            float animSegY = TITLE_BAR_HEIGHT + ANIM_CARD_Y + (TOGGLE_CARD_H - ANIM_SEG_H) / 2f;
+            DrawSegmented(canvas, AnimSegX, animSegY, ANIM_SEG_W, ANIM_SEG_H,
+                AnimLevelLabels, AnimationProfile.Level, _animLevelHovered, fitLabels: true);
         }
 
         private void DrawDropdownBox(SKCanvas canvas, float x, float y, float w, float h,

@@ -44,6 +44,18 @@ namespace NotchPeninsula
                     MediaController.LyricDelayOffset = Convert.ToSingle(key.GetValue("LyricDelayOffset", 0f));
                     NotchWindow.IsToastEnabled = (int)key.GetValue("ToastEnabled", 1) != 0;
                     SystemAwareness.UserEnabled = (int)key.GetValue("SystemAwarenessEnabled", 0) != 0;
+                    // P5：感知内置项逐项显隐（缺省全开）
+                    foreach (var cat in SystemAwareness.BuiltinCategories)
+                        SystemAwareness.SetCategoryEnabledSilent(cat.Key,
+                            (int)key.GetValue("AwarenessBuiltin_" + cat.Key, 1) != 0);
+                    // 动画档位：缺省 1（默认档），老版本升级上来动画观感不变。
+                    AnimationProfile.Level = (int)key.GetValue(AnimationProfile.SettingKey, AnimationProfile.Default);
+                    // 提权自启偏好（仅管理员运行时生效）：普通运行忽略此值，维持 HKCU\Run。
+                    AdminHelper.ElevatedAutoStartRequested = (int)key.GetValue("ElevatedAutoStart", 0) != 0;
+                    // 自启对账（后台做）：补建丢失的提权任务 / 清掉多余的 Run 项。
+                    // schtasks 是外部进程，不能卡在启动路径上。
+                    if (AdminHelper.IsRunningAsAdmin)
+                        Task.Run(NotchWindow.ReconcileAutoStart);
                     // 「推荐安装网易酷狗时间轴插件」：用户点过拒收就永久静默。
                     NotchWindow.IsTimelinePluginTipDismissed =
                         (int)key.GetValue("TimelinePluginTipDismissed", 0) != 0;
@@ -399,9 +411,21 @@ namespace NotchPeninsula
                 // 在实例化任何窗口和媒体控制器之前，先将配置注入内存
                 LoadSettings();
 
-                // 从没引导过时先走一遍偏好引导（升级不算）：只写注册表，
-                // 写完就直接进软件。跳过 / 关闭 / 按 ESC 都算过，失败也绝不拦着启动。
-                OnboardingWindow.ShowIfNeeded(args);
+                // 仅供验收：把分镜每帧的「间隔 / 绘制 / 提交」记下来，播完汇总成一条日志。
+                if (Array.Exists(args, a => string.Equals(a, "-introtrace", StringComparison.OrdinalIgnoreCase)))
+                    ConsoleWindow.EnableIntroTrace();
+
+                // 仅供验收：跑一遍品牌分镜的离屏基准（单帧耗时分布 + 每帧分配量），输出后直接退出。
+                if (Array.Exists(args, a => string.Equals(a, "-introbench", StringComparison.OrdinalIgnoreCase)))
+                {
+                    BrandIntro.Benchmark(1008f, 630f);
+                    Logger.Shutdown();
+                    Environment.Exit(0);
+                }
+
+                // 首次安装（升级不算）需要在设置窗口内跑一遍新手引导：
+                // 这里只判定，真正的分镜 + 引导由设置窗口自己播，不另开窗口、也不阻塞启动。
+                bool needOnboarding = OnboardingWindow.ShouldShowEmbedded(args);
 
                 // 试验包或显式启动参数选中亚克力，保留用户保存的形态。
                 if (!Renderer.MediaBackgroundNeedsAcrylic && NativeAcrylic.ShouldSelectAtStartup(args))
@@ -469,6 +493,35 @@ namespace NotchPeninsula
 
                 // 系统感知采样线程：开关关闭时线程仍跑（开销可忽略），由 EffectiveEnabled 决定是否入队。
                 SystemAwareness.Start();
+
+                // 外设电量先扫一轮（后台线程）：探测要打开一堆 HID 句柄，别留到第一次上岛。
+                DeviceBattery.WarmUp();
+
+                // 首次安装：把设置窗口打开，分镜与新手引导都在窗口内部播放。
+                // 延迟一拍（等岛窗口先稳定），性能档会自动跳过动画直接进引导。
+                if (needOnboarding)
+                {
+                    try { ConsoleWindow.ShowOnboarding(); }
+                    catch (Exception ex) { Logger.Error("[引导] 打开内嵌引导失败（不影响使用）", ex); }
+                }
+
+                // 仅供实机验收：-introcheck 启动后 6 秒自动打开一次设置，走与托盘完全相同的路径。
+                // 正常启动不会命中这段。
+                try
+                {
+                    if (Array.Exists(args, a => string.Equals(a, "-introcheck", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // 两次打开：验证「每次打开都播」而不是只播一次。
+                        var first = new System.Windows.Forms.Timer { Interval = 6000 };
+                        first.Tick += (s, e) => { first.Stop(); first.Dispose(); ConsoleWindow.Toggle(); };
+                        first.Start();
+
+                        var second = new System.Windows.Forms.Timer { Interval = 26000 };
+                        second.Tick += (s, e) => { second.Stop(); second.Dispose(); ConsoleWindow.Toggle(); };
+                        second.Start();
+                    }
+                }
+                catch (Exception ex) { Logger.Error("[验收] introcheck 定时器启动失败", ex); }
 
                 window.Run();
                 SystemAwareness.Stop();

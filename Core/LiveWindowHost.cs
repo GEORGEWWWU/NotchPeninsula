@@ -119,19 +119,19 @@ public static class LiveWindowHost
 
     // 液滴的「出生 / 吞入」共用一条时间轴。0.44~0.46s 是吸附感最明显的区间：
     // 再慢就拖沓，再快看不清脖子被掐断那一下。
-    private const float SpawnSeconds = 0.5f;
+    private static float SpawnSeconds => AnimationProfile.Duration(0.5f);
 
     /// <summary>挂起动画时长：缩小淡出 0.5s，与出生 / 岛缩放同一节奏。</summary>
-    private const float SuppressSeconds = 0.5f;
+    private static float SuppressSeconds => AnimationProfile.Duration(0.5f);
 
     /// <summary>超过 MaxItems 时那颗气泡的退场动画时长（右滑回岛缘 / 原地缩小），0.5s 同节奏。</summary>
-    private const float OverflowSeconds = 0.5f;
+    private static float OverflowSeconds => AnimationProfile.Duration(0.5f);
 
     /// <summary>出现序计数器：每次气泡出生 / 恢复递增，排布按它把最新的排最左。</summary>
     private static int _appearanceSeq;
-    private const float ExitSeconds = 0.44f;
-    private const float PanelOpenSeconds = 0.34f;
-    private const float PanelCloseSeconds = 0.30f;
+    private static float ExitSeconds => AnimationProfile.Duration(0.44f);
+    private static float PanelOpenSeconds => AnimationProfile.Duration(0.34f);
+    private static float PanelCloseSeconds => AnimationProfile.Duration(0.30f);
 
     private static readonly SKColor DefaultProgressColor = new(0x32, 0xD7, 0x4B);
 
@@ -1462,8 +1462,13 @@ public static class LiveWindowHost
                     {
                         // 稳态：指数平滑跟随槽位与锚点（邻居让位 / 居中 ⇄ 贴岛缘），不瞬移。
                         // 时间常数 τ=0.1s → 约 0.3s 归位（用户定稿：所有位移统一 0.3s）。
-                        float k = 1f - MathF.Exp(-10f * dt);
-                        e.X += (e.TargetX - e.X) * k;
+                        // 性能档：直接落到目标，不平滑。
+                        if (AnimationProfile.AnimationsEnabled)
+                        {
+                            float k = 1f - MathF.Exp(-10f * dt);
+                            e.X += (e.TargetX - e.X) * k;
+                        }
+                        else e.X = e.TargetX;
                         e.Alpha = 255f;
                     }
 
