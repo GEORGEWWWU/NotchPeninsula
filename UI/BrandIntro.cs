@@ -431,10 +431,10 @@ namespace NotchPeninsula
             {
                 float seg = (t - P1) / (P2 - P1);
                 float hi = Ease(Clamp01(seg / 0.5f));
-                float sGrow = Ease(Clamp01((seg - 0.42f) / 0.42f));
 
                 DrawLogo(canvas, logo, endX, cy - logoSize / 2f, logoSize, 1f);
-                DrawBrandText(canvas, textX, brandBaseline, baseSize, 1f, highlight: hi > 0.01f, sGrow: sGrow, highlightT: hi);
+                // 高亮段只做颜色过渡：字号、字重、大小写全程不变（小写 s 不会变大写 S）。
+                DrawBrandText(canvas, textX, brandBaseline, baseSize, 1f, highlight: hi > 0.01f, highlightT: hi);
 
                 // 第二行说明：固定在文字列左下、与图标底缘齐平，从下方被挤上来
                 if (adminFinale)
@@ -482,8 +482,7 @@ namespace NotchPeninsula
             // 默认档跳过揭字与高亮：NPS 在形变起点由淡入接管（appear 0→1），不能一帧硬蹦出来。
             float appear = full ? 1f : Ease(Clamp01(morph / 0.28f));
             DrawMorphText(canvas, textX, shortTextX, brandBaseline, finalBrandBase,
-                baseSize, shortSize, morph, exitAlpha, hideTail: !full, appear: appear,
-                sStartGrow: full ? SGrow : 1f);
+                baseSize, shortSize, morph, exitAlpha, hideTail: !full, appear: appear);
 
             // 第二行：说明文字左对齐 colX（形变期间始终常显，不淡出也不跳位）
             if (adminFinale)
@@ -514,9 +513,6 @@ namespace NotchPeninsula
         private static float _wordWBase, _inkLeftBase;
         /// <summary>字形墨迹的垂直中点相对基线的偏移（负值 = 基线上方）。用来把单行品牌字与图标居中对齐。</summary>
         private static float _inkMidBase, _inkMidShort;
-
-        /// <summary>高亮段末尾「s 长成 S」的放大倍数；收拢段的起点必须接住同一个值。</summary>
-        private const float SGrow = 1.15f;
 
         private static void EnsureBaseMetrics(float size)
         {
@@ -576,9 +572,9 @@ namespace NotchPeninsula
             canvas.DrawImage(logo, new SKRect(x, y, x + size, y + size), Paint);
         }
 
-        /// <summary>逐字符绘制品牌串，N/P/S 用强调色，末尾 s 可生长为大写 S。</summary>
+        /// <summary>逐字符绘制品牌串，N / P / s（小写）用强调色；字号、字重、大小写下笔即不变。</summary>
         private static void DrawBrandText(SKCanvas canvas, float x, float baseline, float size, float alpha,
-            bool highlight, float sGrow, float highlightT = 0f)
+            bool highlight, float highlightT = 0f)
         {
             EnsureBaseMetrics(size);
 
@@ -592,44 +588,16 @@ namespace NotchPeninsula
                     a8)
                 : ink;
 
-            // 字号与字重全程钉死：整串只设一次 paint，S 的放大交给矩阵缩放。
-            // 每帧换字号会让 Skia 按新尺寸重新光栅化字形 —— 大字号下这一下就会掉帧。
-            //
-            // 末尾 S 生长时，它后面的字母必须跟着右移同样的距离：收拢段的补偿用的是生长满量值，
-            // 这里按当前生长倍数给 —— 两个分支在 P2 处严丝合缝，不会出现「全称收尾那几个字母横跳」。
-            float tailShift = (SGrow - 1f) * Clamp01(sGrow) * AdvBase[10];
+            // 字号与字重全程钉死（与揭示段同一副 SemiBold 字形），高亮只改颜色：
+            // 不缩放、不换字重、不把小写 s 变成大写 S。
             TextPaint.Typeface = FontConfig.SemiBold;
             TextPaint.TextSize = size;
 
-            TextPaint.Color = ink;
             for (int i = 0; i < Word.Length; i++)
             {
-                if (i == 0 || i == 5 || i == 10) continue;
-                float px = x + BasePrefix[i] + (i > 10 ? tailShift : 0f);
-                canvas.DrawText(Blob(FontConfig.SemiBold, size, Glyphs[i]), px, baseline, TextPaint);
-            }
-
-            // N/P/S 从揭示段起就用 Bold：它们最终就是 NPS。字重中途切换 = 一帧粗细突变，
-            // 放在高亮起步那一刻最容易看出来，索性全程统一。
-            TextPaint.Typeface = FontConfig.Bold;
-            TextPaint.Color = mark;
-            for (int i = 0; i < Word.Length; i++)
-            {
-                if (i != 0 && i != 5 && i != 10) continue;
-
-                bool isLastS = i == 10;
-                string ch = isLastS ? "S" : Glyphs[i];
-                float px = x + BasePrefix[i];
-
-                if (isLastS && sGrow > 0.001f)
-                {
-                    float s = 1f + (SGrow - 1f) * Clamp01(sGrow);
-                    canvas.Save();
-                    canvas.Scale(s, s, px, baseline);
-                    canvas.DrawText(Blob(FontConfig.Bold, size, ch), px, baseline, TextPaint);
-                    canvas.Restore();
-                }
-                else canvas.DrawText(Blob(FontConfig.Bold, size, ch), px, baseline, TextPaint);
+                bool isMark = i == 0 || i == 5 || i == 10;
+                TextPaint.Color = isMark ? mark : ink;
+                canvas.DrawText(Blob(FontConfig.SemiBold, size, Glyphs[i]), x + BasePrefix[i], baseline, TextPaint);
             }
         }
 
@@ -659,26 +627,17 @@ namespace NotchPeninsula
             canvas.ClipRect(new SKRect(occluderRight - 2f, baseline - size * 1.5f,
                 revealRight + soft, baseline + size * 0.6f));
 
-            // 两遍：其余字母 SemiBold，N/P/S 用 Bold —— N/P/S 从这一刻起就是最终字重，
-            // 后面高亮段不必再换字重，也就没有「一帧字突然变粗」的观感。
-            for (int pass = 0; pass < 2; pass++)
+            // 整串统一 SemiBold：高亮段只是换颜色，不会在那一刻换字重 / 字号 / 大小写。
+            TextPaint.Typeface = FontConfig.SemiBold;
+            TextPaint.TextSize = size;
+            for (int i = 0; i < Word.Length; i++)
             {
-                bool wantMark = pass == 1;
-                var typeface = wantMark ? FontConfig.Bold : FontConfig.SemiBold;
-                TextPaint.Typeface = typeface;
-                TextPaint.TextSize = size;
+                float px = tx + BasePrefix[i];
+                float a = Clamp01((revealRight + soft - (px + AdvBase[i] * 0.5f)) / soft);
+                if (a <= 0.02f) continue;
 
-                for (int i = 0; i < Word.Length; i++)
-                {
-                    if ((i == 0 || i == 5 || i == 10) != wantMark) continue;
-
-                    float px = tx + BasePrefix[i];
-                    float a = Clamp01((revealRight + soft - (px + AdvBase[i] * 0.5f)) / soft);
-                    if (a <= 0.02f) continue;
-
-                    TextPaint.Color = new SKColor(Ink.Red, Ink.Green, Ink.Blue, (byte)(255 * a));
-                    canvas.DrawText(Blob(typeface, size, Glyphs[i]), px, baseline, TextPaint);
-                }
+                TextPaint.Color = new SKColor(Ink.Red, Ink.Green, Ink.Blue, (byte)(255 * a));
+                canvas.DrawText(Blob(FontConfig.SemiBold, size, Glyphs[i]), px, baseline, TextPaint);
             }
 
             canvas.Restore();
@@ -687,21 +646,19 @@ namespace NotchPeninsula
         /// <summary>
         /// 全称 → 简称的形变：
         /// 非标记字母（otch eninsul a）位置钉死不位移、只随 morph 渐隐；
-        /// 只有 N / P / S 各自从原位置滑到简称区并放大成大写的 NPS。
+        /// 只有 N / P / s 各自从原位置滑到简称区并放大，原来那个小写 s 在这里才变成大写 S 长成 NPS。
         /// </summary>
         private static void DrawMorphText(SKCanvas canvas, float fromX, float toX,
             float fromBaseline, float toBaseline, float fromSize, float toSize, float morph, float alpha,
-            bool hideTail = false, float appear = 1f, float sStartGrow = SGrow)
+            bool hideTail = false, float appear = 1f)
         {
             EnsureBaseMetrics(fromSize);
             EnsureShortMetrics(toSize);
 
             // 非标记字母：一整趟画完（同字号、同字重），前半程就淡干净，别和 N/P/S 抢视线。
-            // 末位 S 在高亮段被放大过，它后面的字母跟着右移了同样的距离，这里补上才不会跳。
             float tailA = hideTail ? 0f : alpha * Clamp01(1f - morph * 1.45f);
             if (tailA > 0.03f)
             {
-                float tailShift = (SGrow - 1f) * AdvBase[10];
                 TextPaint.Typeface = FontConfig.SemiBold;
                 TextPaint.TextSize = fromSize;
                 TextPaint.Color = new SKColor(Ink.Red, Ink.Green, Ink.Blue,
@@ -710,7 +667,7 @@ namespace NotchPeninsula
                 {
                     if (i == 0 || i == 5 || i == 10) continue;
                     canvas.DrawText(Blob(FontConfig.SemiBold, fromSize, Glyphs[i]),
-                        fromX + BasePrefix[i] + (i > 10 ? tailShift : 0f), fromBaseline, TextPaint);
+                        fromX + BasePrefix[i], fromBaseline, TextPaint);
                 }
             }
 
@@ -730,8 +687,7 @@ namespace NotchPeninsula
             for (int j = 0; j < Glyphs_Short.Length; j++)
             {
                 int i = MarkIndex[j];
-                float fromDrawSize = fromSize * (j == 2 ? sStartGrow : 1f);
-                float scale = Lerp(fromDrawSize, toSize, morph) / toSize;
+                float scale = Lerp(fromSize, toSize, morph) / toSize;
                 float px = Lerp(fromX + BasePrefix[i], tx, morph);
 
                 if (MathF.Abs(scale - 1f) > 0.004f)

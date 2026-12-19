@@ -1,7 +1,7 @@
 namespace NotchPeninsula
 {
     /// <summary>
-    /// 开场「动画选项」（注册表 AnimationLevel，沿用旧键名以保留用户已选档位）：
+    /// 设置页开场动画（注册表 AnimationLevel，沿用旧键名以保留用户已选档位）：
     /// 0 完整 = 全动画（图标 + 全称 + 高亮 + 收拢）/ 1 默认 = 部分（只放图标 + NPS 缩写）/ 2 性能 = 默认界面（不播开场动画）。
     ///
     /// <para>⚠ 只控制开场分镜，<b>不再影响其它任何动画</b>：侧栏滑动、行悬停、提醒淡入、静默缩放、
@@ -17,7 +17,7 @@ namespace NotchPeninsula
 
         private static int _introLevel = Default;
 
-        /// <summary>开场动画选项：0 完整 / 1 默认 / 2 性能。</summary>
+        /// <summary>设置页开场动画：0 完整 / 1 默认 / 2 性能。</summary>
         public static int IntroLevel
         {
             get => _introLevel;

@@ -846,15 +846,15 @@ namespace NotchPeninsula
             DrawFontButton(_fontPickHovered, "选择字体", FONT_PICK_X, FONT_PICK_W);
             DrawFontButton(_fontResetHovered, "重置", FONT_RESET_X, FONT_RESET_W);
 
-            // 动画选项（只管开场分镜）：完整 = 全动画 / 默认 = 部分（图标 + NPS）/ 性能 = 不播开场，其余动画照常。
+            // 设置页开场动画（只管设置页的开场分镜）：完整 = 全动画 / 默认 = 部分（图标 + NPS）/ 性能 = 不播开场，其余动画照常。
             var animCard = new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + ANIM_CARD_Y, LeftColumnRight, TITLE_BAR_HEIGHT + ANIM_CARD_Y + TOGGLE_CARD_H);
             DrawSettingsCard(canvas, animCard);
-            canvas.DrawText("开场动画选项", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
+            canvas.DrawText("设置页开场动画", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
             string animSub = AnimationProfile.IntroLevel switch
             {
                 AnimationProfile.Effects => "全动画",
                 AnimationProfile.Default => "部分动画",
-                _ => "默认（不播开场动画）"
+                _ => "性能（不播开场动画）"
             };
             _subTextPaint.Color = SecondaryText;
             // 分段控件加宽后，说明文字只允许写到它左边，避免被盖掉半句

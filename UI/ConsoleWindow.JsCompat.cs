@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using NotchPeninsula.JsCompat;
 using SkiaSharp;
@@ -27,6 +27,7 @@ namespace NotchPeninsula
         private bool _jsCompatHintIsError;
         private int _jsCompatHoverCard = -1;
         private int _jsCompatHoverButton = -1;
+        private int _jsCompatHoverLink = -1;
 
         // ---- 几何 ----
 
@@ -51,6 +52,23 @@ namespace NotchPeninsula
             float x = JsLeft;
             for (int i = 0; i < index; i++) x += JsActionButtons[i].Width + JS_BTN_GAP;
             return new SKRect(x, JsActionsTop, x + JsActionButtons[index].Width, JsActionsTop + JS_ACTION_H);
+        }
+
+        // 页头右上角的两个外链按钮（与标题同一行，右对齐）。
+        private static readonly (string Text, float Width, string Url)[] JsLinkButtons =
+        [
+            ("岛仔Github", 96f, "https://github.com/Renly1994/xiaotang-daozai"),
+            ("岛仔插件Github", 128f, "https://github.com/Renly1994/xiaotang-daozai-plugins"),
+        ];
+
+        private SKRect JsLinkRect(int index)
+        {
+            float total = 0f;
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+                total += JsLinkButtons[i].Width + (i > 0 ? JS_BTN_GAP : 0f);
+            float x = JsRight - total;
+            for (int i = 0; i < index; i++) x += JsLinkButtons[i].Width + JS_BTN_GAP;
+            return new SKRect(x, JsPageTop, x + JsLinkButtons[index].Width, JsPageTop + JS_ACTION_H);
         }
 
         private SKRect JsGlobalSwitchRect => new(JsRight - JS_SWITCH_W, JsActionsTop + 4f,
@@ -173,6 +191,9 @@ namespace NotchPeninsula
             canvas.DrawText(title, JsLeft, titleBaseline, _uiTextPaint);
             DrawInlineBadge(canvas, JsLeft + _uiTextPaint.MeasureText(title) + 8f, titleCenterY, "实验性");
 
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+                DrawJsPill(canvas, JsLinkRect(i), JsLinkButtons[i].Text, hovered: _jsCompatHoverLink == i);
+
             _subTextPaint.Color = SecondaryText;
             canvas.DrawText($"针对岛仔插件的兼容层，拓宽插件系统能力 · 已安装 {entries.Count} · 启用 {enabled}",
                 JsLeft, JsPageTop + 40f, _subTextPaint);
@@ -281,9 +302,13 @@ namespace NotchPeninsula
             // 顺带刷新 hover 索引（这个函数本来就跟着鼠标移动调用），按钮高亮才有反馈
             _jsCompatHoverButton = -1;
             _jsCompatHoverCard = -1;
+            _jsCompatHoverLink = -1;
 
             for (int i = 0; i < JsActionButtons.Length; i++)
                 if (JsActionRect(i).Contains(x, y)) { _jsCompatHoverButton = i; return true; }
+
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+                if (JsLinkRect(i).Contains(x, y)) { _jsCompatHoverLink = i; return true; }
 
             if (JsGlobalSwitchRect.Contains(x, y)) return true;
 
@@ -571,6 +596,13 @@ namespace NotchPeninsula
                 return true;
             }
 
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+            {
+                if (!JsLinkRect(i).Contains(x, y)) continue;
+                OpenJsLink(JsLinkButtons[i].Url);
+                return true;
+            }
+
             var entries = service.Entries;
             int shown = Math.Min(entries.Count, JsVisibleCards());
             for (int i = 0; i < shown; i++)
@@ -684,6 +716,20 @@ namespace NotchPeninsula
             {
                 Logger.Warn($"[JsCompat] 打开目录失败: {ex.Message}");
                 SetJsCompatHint("打开目录失败：" + ex.Message, true);
+            }
+        }
+
+        /// <summary>打开页头的岛仔 GitHub 链接（默认浏览器）。失败只在页内提示，不弹窗打断。</summary>
+        private void OpenJsLink(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"[JsCompat] 打开链接失败: {ex.Message}");
+                SetJsCompatHint("打开链接失败：" + ex.Message, true);
             }
         }
 

@@ -242,7 +242,8 @@ namespace NotchPeninsula
 
         public static bool StandbyToggleByDoubleClick { get; set; } = false;
 
-        // 材质编号与设置页及引导页一致：0 实体，1 亚克力，2 液态玻璃，3 插件背景（宿主不画背景）。
+        // 材质编号与设置页及引导页一致：0 实体，1 亚克力，4 液态玻璃（Rust），3 插件背景（宿主不画背景）。
+        // 旧版液态玻璃的内部号 2 已下线，setter 里一律折算成 4，任何调用点都无法再把旧材质激活。
         private static volatile int _materialIndex;
         private static volatile bool _islandImmersiveMode;
         public static bool IslandImmersiveMode
@@ -263,7 +264,7 @@ namespace NotchPeninsula
             get => MediaBackgroundNeedsAcrylic ? 1 : _materialIndex;
             set
             {
-                _materialIndex = Math.Clamp(value, 0, 4);
+                _materialIndex = value == 2 ? 4 : Math.Clamp(value, 0, 4);
                 // 切到玻璃系材质的同时把主题钉死为「自动」（设置页里该控件也随之置灰）。
                 if (IslandGlassFamily) ThemeMode = 2;
                 // 「截图隐藏岛」设置跨材质切换保留；只在重制版下真正生效。
@@ -290,7 +291,7 @@ namespace NotchPeninsula
         }
 
         public static bool IslandAcrylic => IslandMaterialIndex == 1;
-        public static bool IslandLiquidGlass => IslandMaterialIndex == 2;
+        public static bool IslandLiquidGlass => false;   // 旧版液态玻璃已下线（材质 2 在 setter 里会被折算成 4）
         public static bool IslandPluginBackground => IslandMaterialIndex == 3;
         public static bool IslandLiquidRust => IslandMaterialIndex == 4;
         // 玻璃系材质：旧 6 档玻璃与 Rust 移植共用同一套背板抓屏、隐身、主题自动跟随与设置页准入。
@@ -761,14 +762,14 @@ namespace NotchPeninsula
                                 if (now - _lastGlassErrorMs >= 5000)
                                 {
                                     _lastGlassErrorMs = now;
-                                    Logger.Error(rust ? "[液态玻璃重制版] 折射合成失败，使用原始背板" : "[液态玻璃] 折射合成失败，使用原始背板", ex);
+                                    Logger.Error(rust ? "[液态玻璃] 折射合成失败，使用原始背板" : "[旧版液态玻璃] 折射合成失败，使用原始背板", ex);
                                 }
                             }
                         }
                         if (rust && refracted == null && Environment.TickCount64 - _lastGlassErrorMs >= 5000)
                         {
                             _lastGlassErrorMs = Environment.TickCount64;
-                            Logger.Warn("[液态玻璃重制版] 合成返回空：" + LiquidRustRenderer.DebugState);
+                            Logger.Warn("[液态玻璃] 合成返回空：" + LiquidRustRenderer.DebugState);
                         }
                         if (refracted != null)
                         {

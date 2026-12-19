@@ -243,7 +243,7 @@ namespace NotchPeninsula
                     break;
                 case DropdownKind.Material:
                     if (Renderer.MediaBackgroundNeedsAcrylic) break;
-                    // option 是显示顺序下标，换算回内部材质号（重制版显示在插件背景上面但仍是 4）。
+                    // option 是显示顺序下标，换算回内部材质号（液态玻璃是 4；旧版液态玻璃已下线）。
                     Renderer.IslandMaterialIndex = MaterialOrder[Math.Clamp(option, 0, MaterialOrder.Length - 1)];
                     Renderer.ApplyThemeColors();
                     Program.SaveSetting("IslandAcrylic", Renderer.IslandAcrylic ? 1 : 0);

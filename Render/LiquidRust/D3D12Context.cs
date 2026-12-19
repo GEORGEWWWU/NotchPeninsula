@@ -528,7 +528,7 @@ namespace NotchPeninsula
             if (Environment.TickCount64 - _removedLogMs >= 5000)
             {
                 _removedLogMs = Environment.TickCount64;
-                Logger.Warn("[液态玻璃重制版] " + DebugState);
+                Logger.Warn("[液态玻璃] " + DebugState);
             }
             Release();
             _failed = false;

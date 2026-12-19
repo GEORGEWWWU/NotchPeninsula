@@ -389,7 +389,8 @@ namespace NotchPeninsula
         private const float MarketStatusBaseline = MarketStatusRowY + 17f;
         private const float MarketRefreshW = 50f;
         private float MarketRefreshX => WIDTH - MarketRightPad - MarketRefreshW;   // 514
-        private const float MarketTileTop = TITLE_BAR_HEIGHT + 96f;
+        // 牌区整体上移 8px（96 → 88），紧跟在第二行控件下面；下面仍保持 7 行 × 64 的满行高。
+        private const float MarketTileTop = TITLE_BAR_HEIGHT + 88f;
 
         private float MarketChkX => CONTENT_TEXT_X;
         private const float MarketChkBoxSize = 16f;
