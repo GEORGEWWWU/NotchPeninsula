@@ -418,7 +418,7 @@ namespace NotchPeninsula
         // ── Toast Payload（原始 XML）解析：照 Wacisland parse_toast_xml ──
 
         private readonly record struct ParsedToast(
-            List<string> Texts, string ImageSrc, bool ImageCircle,
+            List<string> Texts, string ImageSrc,
             string Launch, string ActivationType);
 
         private static class ToastPayloadParser
@@ -428,7 +428,6 @@ namespace NotchPeninsula
                 var texts = new List<string>();
                 string launch = "", activationType = "";
                 string? avatarSrc = null, fallbackImg = null;
-                bool avatarCircle = true;
 
                 xml ??= "";
 
@@ -473,11 +472,9 @@ namespace NotchPeninsula
                     string src = Attr(tag, "src");
                     if (src.Length == 0) continue;
                     string placement = Attr(tag, "placement");
-                    string crop = Attr(tag, "hint-crop");
                     if (string.Equals(placement, "appLogoOverride", StringComparison.OrdinalIgnoreCase))
                     {
                         avatarSrc = src;
-                        avatarCircle = !string.Equals(crop, "none", StringComparison.OrdinalIgnoreCase);
                         break;
                     }
                     if (fallbackImg == null
@@ -485,7 +482,7 @@ namespace NotchPeninsula
                         fallbackImg = src;
                 }
 
-                return new ParsedToast(texts, avatarSrc ?? fallbackImg ?? "", avatarCircle, launch, activationType);
+                return new ParsedToast(texts, avatarSrc ?? fallbackImg ?? "", launch, activationType);
             }
 
             private static string Attr(string tag, string attr)

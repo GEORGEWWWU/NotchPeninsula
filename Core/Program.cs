@@ -513,7 +513,7 @@ namespace NotchPeninsula
                 if (Environment.GetEnvironmentVariable("NPS_LIVE_DEMO") == "1") LiveWindowDemo.Start();
 #endif
 
-                // 系统感知采样线程：开关关闭时线程仍跑（开销可忽略），由 EffectiveEnabled 决定是否入队。
+                // 系统感知采样线程：关闭时线程阻塞等待开关，不采样；打开后 700ms 一轮且只采已启用分项。
                 SystemAwareness.Start();
 
                 // 外设电量先扫一轮（后台线程）：探测要打开一堆 HID 句柄，别留到第一次上岛。
