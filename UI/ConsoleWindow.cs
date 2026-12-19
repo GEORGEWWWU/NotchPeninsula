@@ -350,7 +350,14 @@ namespace NotchPeninsula
 
         private const float TOAST_ROW1_Y = CARD_TOP_Y;     // 12（首卡之下两张单行开关卡各带一个 CARD_GAP）
 
-        private const float TOAST_ROW2_Y = TOAST_ROW1_Y + 54f;
+        private const float TOAST_CAPTURE_ROW_Y = TOAST_ROW1_Y + 54f;   // 通知获取方式：数据库 / 轮询
+        private const float TOAST_CAPTURE_ROW_H = 58f;
+        private const float TOAST_CAPTURE_SEG_W = 150f;
+        private const float TOAST_CAPTURE_SEG_H = 28f;
+        private float ToastCaptureSegX => WIDTH - CONTENT_TEXT_RM - TOAST_CAPTURE_SEG_W;
+        private float ToastCaptureSegY => TITLE_BAR_HEIGHT + TOAST_CAPTURE_ROW_Y + 7f;
+
+        private const float TOAST_ROW2_Y = TOAST_CAPTURE_ROW_Y + TOAST_CAPTURE_ROW_H;
 
         // 分隔线以下两行（消息通知内容 / 消息提示音）的内容整体下移：
         // 贴着分隔线显得顶对齐（上隙 ~11px、下隙 ~18px）。只动文本与右侧控件，
@@ -680,6 +687,7 @@ namespace NotchPeninsula
         private bool _toastToggleHovered = false;
 
         private bool _toastPermHovered = false;   // 「获取通知权限」黄标（跳系统通知隐私设置）
+        private int _toastCaptureHovered = -1;    // 通知获取方式分段（0 数据库 / 1 轮询 / -1 无）
 
         private bool _awarenessToggleHovered = false;
 

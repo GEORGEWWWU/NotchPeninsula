@@ -281,6 +281,7 @@ namespace NotchPeninsula
             bool newFontPickHovered = false;
             bool newFontResetHovered = false;
             int newAnimLevelHovered = -1;
+            int newToastCaptureHovered = -1;
             bool newElevatedRadioHovered = false;
 
             if (_selectedTab == 0) // 通用设置
@@ -307,6 +308,12 @@ namespace NotchPeninsula
 
                 // 系统消息通知标题右侧「获取通知权限」黄标
                 if (ToastPermButtonRect.Contains(x, y)) newToastPermHovered = true;
+
+                // 通知获取方式分段（数据库 / 轮询）
+                if (x >= ToastCaptureSegX && x <= ToastCaptureSegX + TOAST_CAPTURE_SEG_W
+                    && y >= ToastCaptureSegY && y <= ToastCaptureSegY + TOAST_CAPTURE_SEG_H)
+                    newToastCaptureHovered = SegmentIndexAt(ToastCaptureConfig.ModeLabels,
+                        TOAST_CAPTURE_SEG_W, fitLabels: true, x - ToastCaptureSegX);
 
                 // 系统感知通知开关（通知卡下方附加卡）
                 if (x >= WIDTH - 80 && x <= WIDTH - 30
@@ -915,7 +922,7 @@ namespace NotchPeninsula
 
             if (newMinHovered != _minHovered || newCloseHovered != _closeHovered ||
                 newHoveredTab != _hoveredTab || newToggleHovered != _toggleHovered ||
-                newToastToggleHovered != _toastToggleHovered || newToastPermHovered != _toastPermHovered || newAwarenessToggleHovered != _awarenessToggleHovered ||
+                newToastToggleHovered != _toastToggleHovered || newToastPermHovered != _toastPermHovered || newToastCaptureHovered != _toastCaptureHovered || newAwarenessToggleHovered != _awarenessToggleHovered ||
                 newTopmostToggleHovered != _topmostToggleHovered ||
                 newMediaToggleHovered != _mediaToggleHovered || newMediaLiveToggleHovered != _mediaLiveToggleHovered || newAutoHideToggleHovered != _autoHideToggleHovered ||
                 newFocusHideToggleHovered != _focusHideToggleHovered ||
@@ -1020,6 +1027,7 @@ namespace NotchPeninsula
                 _hoveredTab = newHoveredTab; _toggleHovered = newToggleHovered;
                 _toastToggleHovered = newToastToggleHovered;
                 _toastPermHovered = newToastPermHovered;
+                _toastCaptureHovered = newToastCaptureHovered;
                 _awarenessToggleHovered = newAwarenessToggleHovered;
                 _mediaToggleHovered = newMediaToggleHovered; _mediaLiveToggleHovered = newMediaLiveToggleHovered; _autoHideToggleHovered = newAutoHideToggleHovered;
                 _focusHideToggleHovered = newFocusHideToggleHovered;

@@ -176,7 +176,7 @@ namespace NotchPeninsula
                     ? _hoveredToastModeIndex >= 0 || _hoveredToastSoundIndex >= 0 || _hoveredSoundVolumeIndex >= 0
                     : _toggleHovered || _topmostToggleHovered || _toastToggleHovered || _toastModeDropdownHovered
                         || _soundToggleHovered || _toastSoundDropdownHovered || _soundVolumeDropdownHovered
-                        || _toastPermHovered
+                        || _toastPermHovered || _toastCaptureHovered >= 0
                         || _soundPreviewHovered || _soundResetHovered || _mspToggleHovered || _mspWikiHovered
                         || _fontPickHovered || _fontResetHovered,
                 1 => _monitorDropdownOpen || _displayModeDropdownOpen || _sceneDropdownOpen

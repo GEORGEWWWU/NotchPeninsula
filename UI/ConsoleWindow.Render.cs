@@ -893,6 +893,14 @@ namespace NotchPeninsula
             DrawToggleRow(canvas, TOAST_ROW1_Y, "系统消息通知", "允许在刘海中显示Windows系统的Toast消息", NotchWindow.IsToastEnabled, _toastToggleHovered, textLeft: RightColumnText);
             DrawToastPermissionButton(canvas);
 
+            // ── 行 1.5：通知获取方式（数据库直读 / WinRT 轮询，默认数据库）+ 当前档位文案 ──
+            canvas.DrawText("通知获取方式", RightColumnText,
+                TITLE_BAR_HEIGHT + TOAST_CAPTURE_ROW_Y + ROW_TEXT_BASELINE, _uiTextPaint);
+            DrawSegmented(canvas, ToastCaptureSegX, ToastCaptureSegY, TOAST_CAPTURE_SEG_W, TOAST_CAPTURE_SEG_H,
+                ToastCaptureConfig.ModeLabels, ToastCaptureConfig.Mode, _toastCaptureHovered, fitLabels: true);
+            canvas.DrawText(ToastCaptureConfig.HintFor(ToastCaptureConfig.Mode), RightColumnText,
+                TITLE_BAR_HEIGHT + TOAST_CAPTURE_ROW_Y + ROW_TEXT_BASELINE + ROW_SUB_OFFSET, _subTextPaint);
+
             // 附加选项：系统感知通知（通知卡下方独立卡；静默模式下与普通消息通知一样照常弹出）
             DrawToggleCard(canvas, AWARENESS_CARD_Y, "系统感知通知",
                 "音量 / 输入法 / U盘 / Wi-Fi / 电源变化时上岛",

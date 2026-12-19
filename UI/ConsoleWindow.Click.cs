@@ -836,6 +836,14 @@ namespace NotchPeninsula
                 _isAutoStartEnabled = NotchWindow.IsAutoStartEnabled();
                 Render();
             }
+            else if (_selectedTab == 0 && _toastCaptureHovered >= 0)
+            {
+                // 通知获取方式：默认数据库直读，另一个是原来的 WinRT 轮询；切换即时生效并持久化。
+                ToastCaptureConfig.SetMode(_toastCaptureHovered);
+                if (ToastCaptureConfig.UseDatabase) HideNotificationPermissionNotice();
+                else UpdateNotificationPermissionNotice(forceShow: false);
+                Render();
+            }
             else if (_toastPermHovered)
             {
                 // 未打包桌面进程没有包身份：必须由用户在系统隐私设置里允许「桌面应用访问通知」

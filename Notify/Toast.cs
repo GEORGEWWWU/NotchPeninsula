@@ -66,7 +66,11 @@ namespace NotchPeninsula
         private static bool _eventUnsupportedByEnvironment;
 
         private System.Net.HttpListener? _httpListener;
-        
+
+        // 数据库直读模式（默认）：后台线程盯 wpndatabase.db/-wal；_usingDatabase=true 时定时轮询空转。
+        private ToastDatabaseSource? _dbSource;
+        private volatile bool _usingDatabase;
+
         public event Action<ToastData>? OnToastDetected;
 
         /// <summary>
@@ -75,6 +79,9 @@ namespace NotchPeninsula
         /// </summary>
         public static bool IsNotificationAccessAllowed()
         {
+            // 数据库直读不依赖 WinRT 隐私权限：只要数据库监听活着就视为可用，不弹权限提示条。
+            if (ToastCaptureConfig.UseDatabase && ToastCaptureConfig.DatabaseActive) return true;
+
             // 真实读到过至少一条通知 = 访问权限确实可用：覆盖未打包场景 GetAccessStatus 的假阴性，
             // 避免打开设置页时下面这条提示误报。60s 内有效（轮询正常时会被持续刷新）。
             long evidence = System.Threading.Volatile.Read(ref _lastSnapshotNonEmptyMs);
@@ -94,9 +101,127 @@ namespace NotchPeninsula
         public async Task<(bool Success, string Message)> InitializeAsync()
         {
             StartHttpServer(); // 启动本地Http服务
+            ToastCaptureConfig.Changed += OnCaptureModeChanged;
+
+            if (ToastCaptureConfig.UseDatabase)
+            {
+                if (TryStartDatabaseCapture(out string dbError))
+                    return (true, "通知数据库监听已启动");
+                Logger.Warn($"[通知数据库] 启动失败（{dbError}），自动回退轮询");
+            }
+            return await InitializeWinRtAsync(resetBaseline: false).ConfigureAwait(false);
+        }
+
+        private bool TryStartDatabaseCapture(out string error)
+        {
+            StopDatabaseCapture();
+            var src = new ToastDatabaseSource(
+                onToast: toast =>
+                {
+                    Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
+                    if (!string.IsNullOrEmpty(toast.Title) || !string.IsNullOrEmpty(toast.Body))
+                        Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+                    OnToastDetected?.Invoke(toast);
+                },
+                onActivity: () => Volatile.Write(ref _lastPollAttemptUtcTicks, DateTime.UtcNow.Ticks),
+                onSnapshot: (count, maxId) =>
+                {
+                    _lastSnapshotCount = count;
+                    _lastSnapshotMaxId = (uint)Math.Clamp(maxId, 0, uint.MaxValue);
+                    Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
+                    if (count > 0) Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+                },
+                onFatal: OnDatabaseFatal);
+
+            if (!src.Start(out error))
+            {
+                src.Dispose();
+                ToastCaptureConfig.DatabaseActive = false;
+                return false;
+            }
+            _dbSource = src;
+            _usingDatabase = true;
+            ToastCaptureConfig.DatabaseActive = true;
+            return true;
+        }
+
+        private void StopDatabaseCapture()
+        {
+            _usingDatabase = false;
+            ToastCaptureConfig.DatabaseActive = false;
+            var src = System.Threading.Interlocked.Exchange(ref _dbSource, null);
+            if (src != null)
+            {
+                try { src.Dispose(); } catch { }
+            }
+        }
+
+        private void OnDatabaseFatal(string error)
+        {
+            if (!_usingDatabase) return;
+            _ = Task.Run(async () =>
+            {
+                if (!_usingDatabase) return;
+                StopDatabaseCapture();
+                Logger.Warn($"[通知数据库] 数据库不可用，自动回退轮询：{error}");
+                var (ok, msg) = await InitializeWinRtAsync(resetBaseline: true).ConfigureAwait(false);
+                if (!ok) Logger.Warn($"[通知轮询] 回退初始化失败：{msg}");
+            });
+        }
+
+        private void OnCaptureModeChanged()
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (ToastCaptureConfig.UseDatabase)
+                    {
+                        if (_usingDatabase) return;
+                        if (TryStartDatabaseCapture(out string err))
+                        {
+                            Logger.Info("[通知捕获] 已切换到数据库直读");
+                            return;
+                        }
+                        Logger.Warn($"[通知数据库] 启动失败（{err}），自动回退轮询");
+                    }
+                    else
+                    {
+                        if (!_usingDatabase)
+                        {
+                            // 已经在轮询：无需重建基线
+                            return;
+                        }
+                        StopDatabaseCapture();
+                        Logger.Info("[通知捕获] 已切换到轮询");
+                    }
+                    var (ok, msg) = await InitializeWinRtAsync(resetBaseline: true).ConfigureAwait(false);
+                    if (!ok) Logger.Warn($"[通知轮询] 切换后初始化失败：{msg}");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"[通知捕获] 切换模式异常：{ex.GetType().Name}: {ex.Message}");
+                }
+            });
+        }
+
+        private async Task<(bool Success, string Message)> InitializeWinRtAsync(bool resetBaseline)
+        {
             try
             {
-                _listener = UserNotificationListener.Current;
+                _listener ??= UserNotificationListener.Current;
+                if (resetBaseline)
+                {
+                    _initialized = false;
+                    _lastNotificationId = 0;
+                    _lastAcceptedCreationTicks = 0;
+                    _emptyObservedUtcTicks = 0;
+                    _pollSuspended = false;
+                    _recoverAttempts = 0;
+                    _lastPollDiag = "";
+                    _seenIds.Clear();
+                    _seenIdOrder.Clear();
+                }
 
                 // 必须在第一次 await 之前挂事件：await 之后续体会落到线程池（MTA），
                 // 而 UserNotificationListener 是 STA 亲和的对象，从 MTA 订阅会抛 COMException
@@ -243,6 +368,8 @@ namespace NotchPeninsula
 
         public void Dispose()
         {
+            ToastCaptureConfig.Changed -= OnCaptureModeChanged;
+            StopDatabaseCapture();
             // 先摘事件：NotificationChanged 是系统级回调，留着会继续往已关闭的实例里投递。
             if (_notificationEventHooked && _listener != null)
             {
@@ -500,6 +627,9 @@ namespace NotchPeninsula
         {
             // 先记"发起时刻"：渲染循环里的看门狗靠它判"轮询还在不在跑"（哪怕这一轮取不到数据）。
             System.Threading.Volatile.Write(ref _lastPollAttemptUtcTicks, DateTime.UtcNow.Ticks);
+
+            // 数据库直读模式：不碰 WinRT 轮询（后台 ToastDatabaseSource 线程负责捕获并回调上岛）。
+            if (_usingDatabase) return (null, null);
 
             // 自适应节流：没到点、也没事件，就让这一轮空转。定时器每 1s 敲一次、
             // 兜底也是 1s：in-flight 串行下取完下一拍就继续取（见字段区说明）。
