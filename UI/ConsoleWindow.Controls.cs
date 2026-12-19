@@ -167,12 +167,16 @@ namespace NotchPeninsula
             if (_marketDialog != MarketDialog.None)
                 return _hoveredDialogButton >= 0 || _hoveredDialogClose || _loadFailedLinkHovered || _rateStars > 0;
 
+            if (PermNoticeBlockedByModal) return false;
+            if (_permNoticeHovered) return true;
+
             return _selectedTab switch
             {
                 0 => _toastModeDropdownOpen || _toastSoundDropdownOpen || _soundVolumeDropdownOpen
                     ? _hoveredToastModeIndex >= 0 || _hoveredToastSoundIndex >= 0 || _hoveredSoundVolumeIndex >= 0
                     : _toggleHovered || _topmostToggleHovered || _toastToggleHovered || _toastModeDropdownHovered
                         || _soundToggleHovered || _toastSoundDropdownHovered || _soundVolumeDropdownHovered
+                        || _toastPermHovered
                         || _soundPreviewHovered || _soundResetHovered || _mspToggleHovered || _mspWikiHovered
                         || _fontPickHovered || _fontResetHovered,
                 1 => _monitorDropdownOpen || _displayModeDropdownOpen || _sceneDropdownOpen

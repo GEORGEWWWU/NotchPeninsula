@@ -735,6 +735,127 @@ namespace NotchPeninsula
             }
         }
 
+        // ---- 通知访问权限提示（打开设置页 / 窗口重新激活时若未授权则弹一次底部提示，点击跳系统设置页）----
+
+        private bool _permNoticeVisible;
+        private bool _permNoticeHovered;
+        private long _permNoticeDeadline;
+        private bool _permNoticeTimerOn;
+        private static readonly IntPtr PERM_NOTICE_TIMER_ID = new(0x504D);   // "PM"
+        private const int PERM_NOTICE_MS = 15_000;
+
+        private SKRect PermNoticeRect
+        {
+            get
+            {
+                float contentW = WIDTH - CONTENT_RM - CONTENT_L;
+                float w = MathF.Min(470f, contentW - 32f);
+                float cx = CONTENT_L + contentW / 2f;
+                float bottom = ContentBottom - 14f;
+                return new SKRect(cx - w / 2f, bottom - 38f, cx + w / 2f, bottom);
+            }
+        }
+
+        private bool UpdateNotificationPermissionNotice(bool forceShow)
+        {
+            if (ToastNotificationListener.IsNotificationAccessAllowed())
+            {
+                bool was = _permNoticeVisible;
+                HideNotificationPermissionNotice();
+                return was;
+            }
+            if (!forceShow && _permNoticeVisible) return false;
+
+            _permNoticeVisible = true;
+            _permNoticeHovered = false;
+            _permNoticeDeadline = Environment.TickCount64 + PERM_NOTICE_MS;
+            if (!_permNoticeTimerOn && _hwnd != IntPtr.Zero &&
+                Win32.SetTimer(_hwnd, PERM_NOTICE_TIMER_ID, 500, IntPtr.Zero) != IntPtr.Zero)
+                _permNoticeTimerOn = true;
+            return true;
+        }
+
+        private void HideNotificationPermissionNotice()
+        {
+            if (!_permNoticeVisible && !_permNoticeTimerOn) return;
+            _permNoticeVisible = false;
+            _permNoticeHovered = false;
+            if (_permNoticeTimerOn && _hwnd != IntPtr.Zero) Win32.KillTimer(_hwnd, PERM_NOTICE_TIMER_ID);
+            _permNoticeTimerOn = false;
+        }
+
+        private bool TickNotificationPermissionNotice(IntPtr timerId)
+        {
+            if (timerId != PERM_NOTICE_TIMER_ID || !_permNoticeTimerOn) return false;
+            if (Environment.TickCount64 < _permNoticeDeadline) return true;
+
+            _permNoticeVisible = false;
+            _permNoticeHovered = false;
+            if (_hwnd != IntPtr.Zero) Win32.KillTimer(_hwnd, PERM_NOTICE_TIMER_ID);
+            _permNoticeTimerOn = false;
+            Render();
+            return true;
+        }
+
+        private bool PermNoticeBlockedByModal =>
+            IsConfirmDialogOpen || _marketDialog != MarketDialog.None
+            || _jsErrorTitle.Length > 0 || _jsConfirmRemoveId.Length > 0 || _jsDeclOpen;
+
+        private void DrawNotificationPermissionNotice(SKCanvas canvas)
+        {
+            if (!_permNoticeVisible || _introStage != 0 || PermNoticeBlockedByModal) return;
+
+            var rect = PermNoticeRect;
+            float radius = rect.Height / 2f;
+            _dynamicFillPaint.Color = _permNoticeHovered
+                ? new SKColor(0x3B, 0x35, 0x22, 248)
+                : new SKColor(0x2C, 0x2C, 0x2E, 240);
+            canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
+            _dynamicStrokePaint.Color = JsCompatTagColor.WithAlpha(_permNoticeHovered ? (byte)230 : (byte)140);
+            _dynamicStrokePaint.StrokeWidth = 1f;
+            canvas.DrawRoundRect(rect, radius, radius, _dynamicStrokePaint);
+
+            float prevSize = _subTextPaint.TextSize;
+            var prevColor = _subTextPaint.Color;
+            _subTextPaint.TextSize = 12f;
+            _subTextPaint.Color = JsCompatTagColor;
+            const string text = "通知访问权限未开启，无法读取系统通知 · 点击前往开启";
+            float tw = _subTextPaint.MeasureText(text);
+            canvas.DrawText(text, rect.MidX - tw / 2f, rect.MidY + 4.2f, _subTextPaint);
+            _subTextPaint.TextSize = prevSize;
+            _subTextPaint.Color = prevColor;
+        }
+
+        // 「获取通知权限」入口（系统消息通知标题右侧的黄色胶囊）：点击跳系统「通知」隐私设置。
+        // 未打包桌面进程无法用 NotificationChanged 事件，系统侧必须打开「允许桌面应用访问通知」。
+        private SKRect ToastPermButtonRect
+        {
+            get
+            {
+                float titleW = _uiTextPaint.MeasureText("系统消息通知");
+                float baseline = TITLE_BAR_HEIGHT + TOAST_ROW1_Y + ROW_TEXT_BASELINE;
+                float x = RightColumnText + titleW + 10f;
+                return new SKRect(x, baseline - 16f, x + 96f, baseline + 4f);
+            }
+        }
+
+        private void DrawToastPermissionButton(SKCanvas canvas)
+        {
+            var rect = ToastPermButtonRect;
+            _dynamicFillPaint.Color = JsCompatTagColor.WithAlpha(_toastPermHovered ? (byte)56 : (byte)30);
+            canvas.DrawRoundRect(rect, rect.Height / 2f, rect.Height / 2f, _dynamicFillPaint);
+
+            float prevSize = _subTextPaint.TextSize;
+            var prevColor = _subTextPaint.Color;
+            _subTextPaint.TextSize = 11.5f;
+            _subTextPaint.Color = JsCompatTagColor;
+            const string text = "获取通知权限";
+            float w = _subTextPaint.MeasureText(text);
+            canvas.DrawText(text, rect.MidX - w / 2f, rect.MidY + 4.2f, _subTextPaint);
+            _subTextPaint.TextSize = prevSize;
+            _subTextPaint.Color = prevColor;
+        }
+
         // 页签：通用设置
         private void RenderTabGeneral(SKCanvas canvas)
         {
@@ -770,6 +891,7 @@ namespace NotchPeninsula
 
             // ── 行 1：总开关 ──
             DrawToggleRow(canvas, TOAST_ROW1_Y, "系统消息通知", "允许在刘海中显示Windows系统的Toast消息", NotchWindow.IsToastEnabled, _toastToggleHovered, textLeft: RightColumnText);
+            DrawToastPermissionButton(canvas);
 
             // 附加选项：系统感知通知（通知卡下方独立卡；静默模式下与普通消息通知一样照常弹出）
             DrawToggleCard(canvas, AWARENESS_CARD_Y, "系统感知通知",

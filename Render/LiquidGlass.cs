@@ -56,8 +56,9 @@ namespace NotchPeninsula
             int v = value < 0 ? 0 : (value > MaxLevel ? MaxLevel : value);
             if (_levels[index] == v) return;
             _levels[index] = v;
-            // 档位变化立即作废液态玻璃成品缓存（BlurSigma 等参数不参与缓存键）
-            LiquidRustRenderer.InvalidateResults();
+            // 抓屏节拍（RefreshMs）由后台线程每轮现读、不影响玻璃成品像素，不触发 Rust 成品缓存作废；
+            // 其余档位（BlurSigma 等）变化会改渲染参数，立即作废缓存让下一帧按新参数重算。
+            if (index != P_CaptureHz) LiquidRustRenderer.InvalidateResults();
         }
     }
 }

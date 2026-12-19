@@ -380,6 +380,19 @@ namespace NotchPeninsula
         }
 
         // 鼠标左键按下：整窗点击分派。
+        // 打开系统「通知」隐私设置页（桌面应用访问通知的开关所在）。
+        private static void OpenNotificationPrivacySettings()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("ms-settings:privacy-notifications") { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"[设置] 打开系统通知权限设置失败：{ex.Message}");
+            }
+        }
+
         private void OnLeftButtonDown(IntPtr hwnd, int clickX, int clickY)
         {
             // 分镜 / 新手引导覆盖层最优先：它在最上层，下面的界面一律不响应。
@@ -428,6 +441,16 @@ namespace NotchPeninsula
 
             if (clickX >= CONTENT_L && clickY > ContentBottom)
                 return;
+
+            // 通知权限提示条：整条可点，跳系统设置页
+            if (_permNoticeVisible && _introStage == 0 && !PermNoticeBlockedByModal
+                && PermNoticeRect.Contains(clickX, clickY))
+            {
+                HideNotificationPermissionNotice();
+                OpenNotificationPrivacySettings();
+                Render();
+                return;
+            }
 
             if (SidebarToggleRect.Contains(clickX, clickY))
             {
@@ -812,6 +835,11 @@ namespace NotchPeninsula
                 NotchWindow.ToggleAutoStart(newState, false);
                 _isAutoStartEnabled = NotchWindow.IsAutoStartEnabled();
                 Render();
+            }
+            else if (_toastPermHovered)
+            {
+                // 未打包桌面进程没有包身份：必须由用户在系统隐私设置里允许「桌面应用访问通知」
+                OpenNotificationPrivacySettings();
             }
             else if (_toastToggleHovered)
             {

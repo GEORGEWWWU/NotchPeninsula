@@ -323,7 +323,7 @@ NotchPeninsula/
 
 ## 构建与运行
 
-**环境**：Windows 10 / 11（Win7 未适配），.NET 10 SDK；原生亚克力需要 Windows 11。
+**环境**：Windows 10 1809（build 17763）及以上 / Windows 11（Win7 未适配），.NET 10 SDK；原生亚克力需要 Windows 11。
 
 ```bash
 dotnet restore
@@ -350,7 +350,8 @@ dotnet publish -c Release -r win-x64 --self-contained false
 
 ## 兼容性与说明
 
-- 仅支持 Windows 10 / 11（依赖 Windows 通知管理 API），不支持 macOS / Linux。
+- 仅支持 Windows 10 1809（build 17763）及以上 / Windows 11（系统通知监听依赖 `UserNotificationListener`，该 API 的最低系统版本为 10.0.17763），不支持 macOS / Linux。
+- 系统通知监听在未打包桌面进程中走 `UserNotificationListener` 轮询（未打包无法订阅 `NotificationChanged` 事件，会返回 0x80070490）；需在「设置 → 隐私和安全性 → 通知」中允许桌面应用访问通知，设置页「系统消息通知」右侧提供「获取通知权限」入口。
 - 无音频输出设备、或其他软件启用 WASAPI 独占模式时，频谱可能空白或静止。
 - 外设电量只显示设备自己上报的读数：蓝牙读系统缓存的设备属性（与「设置 → 蓝牙和其他设备」同源），2.4G / 有线先试 HID 标准 Battery Strength，再按 VID 走厂商协议。接收器本身不上报电量的型号不会显示，也不会用猜测值填充。
 - 设备插拔感知以设备树差集为准：插入约 1~2 秒、拔出约 2~3 秒出感知条；同一接收器枚举出的键盘 / 鼠标 / 输入设备多个节点会合并成一条，不会一次弹好几条。
