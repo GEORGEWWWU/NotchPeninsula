@@ -350,7 +350,14 @@ namespace NotchPeninsula
 
         private const float TOAST_ROW1_Y = CARD_TOP_Y;     // 12（首卡之下两张单行开关卡各带一个 CARD_GAP）
 
-        private const float TOAST_ROW2_Y = TOAST_ROW1_Y + 54f;
+        private const float TOAST_CAPTURE_ROW_Y = TOAST_ROW1_Y + 54f;   // 通知获取方式：数据库 / 轮询
+        private const float TOAST_CAPTURE_ROW_H = 58f;
+        private const float TOAST_CAPTURE_SEG_W = 150f;
+        private const float TOAST_CAPTURE_SEG_H = 28f;
+        private float ToastCaptureSegX => WIDTH - CONTENT_TEXT_RM - TOAST_CAPTURE_SEG_W;
+        private float ToastCaptureSegY => TITLE_BAR_HEIGHT + TOAST_CAPTURE_ROW_Y + 7f;
+
+        private const float TOAST_ROW2_Y = TOAST_CAPTURE_ROW_Y + TOAST_CAPTURE_ROW_H;
 
         // 分隔线以下两行（消息通知内容 / 消息提示音）的内容整体下移：
         // 贴着分隔线显得顶对齐（上隙 ~11px、下隙 ~18px）。只动文本与右侧控件，
@@ -678,6 +685,9 @@ namespace NotchPeninsula
         private bool _toggleHovered = false;
 
         private bool _toastToggleHovered = false;
+
+        private bool _toastPermHovered = false;   // 「获取通知权限」黄标（跳系统通知隐私设置）
+        private int _toastCaptureHovered = -1;    // 通知获取方式分段（0 数据库 / 1 轮询 / -1 无）
 
         private bool _awarenessToggleHovered = false;
 
@@ -1379,6 +1389,8 @@ namespace NotchPeninsula
                 // 立刻藏起来，等分镜首帧进了缓冲区再现身 —— 开头就不会先闪设置界面。
                 Win32.ShowWindow(_instance._hwnd, Win32.SW_HIDE);
                 _instance.StartIntroOverlay(withOnboarding: false);
+                // 通知访问权限未开：把提示塞进首帧，与设置界面一起现身
+                _instance.UpdateNotificationPermissionNotice(forceShow: true);
                 _instance.Render();
                 Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
                 Win32.SetForegroundWindow(_instance._hwnd);
@@ -1394,6 +1406,7 @@ namespace NotchPeninsula
                 // 先把分镜首帧画进缓冲区再让窗口现身：否则会先闪一下设置界面，
                 // 而且首帧要读字体，窗口会白亮一两秒。
                 _instance.StartIntroOverlay(withOnboarding: false);
+                _instance.UpdateNotificationPermissionNotice(forceShow: true);
                 _instance.Render();   // 性能档不播分镜时也要先有一帧内容再现身
                 // 窗口标题当成标题栏文字画在左上角。
                 Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
@@ -1435,6 +1448,7 @@ namespace NotchPeninsula
                 _instance.SelectTab(tab);
                 // 新建实例这条支路以前直接 return，导致「右键岛直达某页」永远看不到分镜。
                 _instance.StartIntroOverlay(withOnboarding: false);
+                _instance.UpdateNotificationPermissionNotice(forceShow: true);
                 _instance.Render();
                 Win32.ShowWindow(_instance._hwnd, Win32.SW_RESTORE);
                 Win32.SetForegroundWindow(_instance._hwnd);
@@ -1775,6 +1789,8 @@ namespace NotchPeninsula
                         ReapplyBackdropMaterial();
                         _backdropRepairPass = 0;
                         Win32.SetTimer(hwnd, BACKDROP_REFRESH_TIMER_ID, 150, IntPtr.Zero);
+                        // 从系统设置页回来：权限若已开启就撤掉提示；仍未开启且已消失就重新提示
+                        if (UpdateNotificationPermissionNotice(forceShow: false)) Render();
                     }
                     else
                     {
@@ -1824,6 +1840,7 @@ namespace NotchPeninsula
                     }
                     if (TickMarketHint(wParam)) return IntPtr.Zero;
                     if (TickJsCompatHint(wParam)) return IntPtr.Zero;
+                    if (TickNotificationPermissionNotice(wParam)) return IntPtr.Zero;
                     break;
 
                 case Win32.WM_IME_SETCONTEXT:
@@ -2191,6 +2208,8 @@ namespace NotchPeninsula
                     }
                     DisposeRenderBuffer();
                     // 分镜用的 logo 与内嵌引导状态随窗口一起释放。
+                    _permNoticeTimerOn = false;   // 窗口销毁后系统定时器已随之消失
+                    _permNoticeVisible = false;
                     _introLogo?.Dispose();
                     _introLogo = null;
                     _introStage = 0;
@@ -2340,6 +2359,9 @@ namespace NotchPeninsula
             else if (_selectedTab == 9) RenderTabSilentMode(canvas);
             else if (_selectedTab == 10) RenderTabJsCompat(canvas);
             canvas.Restore();
+
+            // 页内容之上的全局提示（通知权限）：画在弹窗之前，模态弹窗打开时自动被盖住。
+            DrawNotificationPermissionNotice(canvas);
 
             // 弹窗统一画在页内容之上，不分页签：只画在 6、7 会变成
             // 「模态已经拦下所有点击、画面上却什么都没有」的假死。

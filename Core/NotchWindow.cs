@@ -968,7 +968,7 @@ namespace NotchPeninsula
             listener.OnToastDetected += OnToastDetected;
             Info("通知监听已启动");
 
-            _pollingTimer = new Timer(2000) { AutoReset = true };
+            _pollingTimer = new Timer(1000) { AutoReset = true };   // 1s 节拍：配合 1s 兜底尽快发现新通知
             _pollingTimer.Elapsed += OnPollingTick;
             _pollingTimer.Start();
         }

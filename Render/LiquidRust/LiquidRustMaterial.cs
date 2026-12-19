@@ -36,7 +36,7 @@ internal static class LiquidRustMaterial
     {
         if (index == CaptureHz)
         {
-            // 抓屏节拍由后台线程每轮现读，不需要清玻璃成品缓存（LiquidGlass.SetLevel 也会兜底清一次）
+            // 抓屏节拍由后台线程每轮现读，不改合成像素：LiquidGlass.SetLevel(P_CaptureHz) 内部不触发缓存作废
             LiquidGlass.SetLevel(LiquidGlass.P_CaptureHz, Math.Clamp(level, 0, MaxLevel));
             return;
         }

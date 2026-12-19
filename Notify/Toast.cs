@@ -17,12 +17,19 @@ namespace NotchPeninsula
         private string _lastPollDiag = "";
 
         // 心跳诊断用于区分无新通知和轮询停滞。
-        // 按轮次计：兜底 2s 时约 60s 一条，兜底 10s 时约 5 分钟一条。
+        // 按轮次计：兜底 1s 时约 30s 一条，兜底 5s 时约 2.5 分钟一条。
         private const int HeartbeatRounds = 30;
-        private const long SlowPollWarnMs = 3000;    // 单次取快照超过这个耗时就在日志里点出来
+        private const long SlowPollWarnMs = 3000;    // 单次取快照超过这个耗时就在日志里点出来（60s 节流）
+        private long _lastSlowPollWarnMs;
         private int _pollRounds;
         private int _lastSnapshotCount = -1;
         private uint _lastSnapshotMaxId;
+
+        // 水位线辅助：记录已接受快照里最大的通知创建时间（UTC ticks），用于识别「通知中心清空 / ID 计数器重置」后的新通知。
+        private long _lastAcceptedCreationTicks;
+        private long _emptyObservedUtcTicks;
+        // 最近一次真实读到「至少一条通知」的时间：读到非空 = 权限确实可用，用来压掉未打包场景 GetAccessStatus 的假阴性误报。
+        private static long _lastSnapshotNonEmptyMs;
 
         private long _lastSnapshotUtcTicks;
         private long _lastPollAttemptUtcTicks;
@@ -42,54 +49,217 @@ namespace NotchPeninsula
         private DateTime _lastRecoverFailLogUtc;
         private int _recoverAttempts;
 
-        // ---- 自适应轮询（2026-11-29）----
-        // 起因：本机实测单次取快照 3.0~3.9s，而定时器每 2s 就催一次 —— 通知通道常年 80% 以上
-        // 时间都在飞。通知平台和任务栏 / 操作中心是同一套系统服务，长期占着会把 shell 拖慢。
-        //
-        // 改法：NotificationChanged 能订阅就「事件立即取 + 10s 兜底」；订阅不上（本机实测会抛
-        // COMException）就保持原来的 2s，不能用功能延迟去换负载。两种情况都加一条兜底：
-        // 单次超过 1.5s 就按 cost + 2s 退避，避免 2s 定时器去追一个 3.4s 的系统调用。
-        private const int PollFallbackIdleMs = 10_000;   // 事件可用
-        private const int PollFallbackActiveMs = 2_000;  // 事件不可用：保持原节奏
-        private const int SlowPollBackoffMs = 1_500;
-        private const int MaxPollIntervalMs = 30_000;
+        // ---- 自适应轮询（2026-11-29 引入，2026-12-19 按可用性验收调整）----
+        // 本机实测单次取快照 3.0~3.9s，以前每 2s 催一次 + 慢快照按 cost+2s 退避，
+        // 一轮拖到 5~8s 才看到新通知（最大体验损耗）。现在：
+        //   · NotificationChanged 能订阅（有包身份）就「事件立即取 + 5s 兜底」；
+        //   · 订阅不上（未打包必然抛 0x80070490）就走「1s 兜底 + 1s 定时器」循环：
+        //     in-flight 保护保证同一时刻只有一个 GetNotificationsAsync 在飞，取完下一拍立刻再取，
+        //     不再按 cost 退避；实际延迟 ≈ 单次快照耗时 + ≤1s 间隔。
+        private const int PollFallbackIdleMs = 5_000;    // 事件可用：兜底间隔
+        private const int PollFallbackActiveMs = 1_000;  // 事件不可用：1s 连续轮询
         private int _fallbackPollMs = PollFallbackActiveMs;
         private long _nextPollDueTicks;          // Environment.TickCount64
         private volatile bool _pollKicked;       // NotificationChanged 来过，允许提前取
         private bool _notificationEventHooked;
+        // 运行时环境标记：未打包进程订阅 NotificationChanged 必抛 0x80070490，记一次后续不再尝试/刷日志
+        private static bool _eventUnsupportedByEnvironment;
 
         private System.Net.HttpListener? _httpListener;
-        
+
+        // 数据库直读模式（默认）：后台线程盯 wpndatabase.db/-wal；_usingDatabase=true 时定时轮询空转。
+        private ToastDatabaseSource? _dbSource;
+        private volatile bool _usingDatabase;
+
         public event Action<ToastData>? OnToastDetected;
+
+        /// <summary>
+        /// 当前进程是否拥有系统通知访问权限。未打包桌面进程依赖用户在
+        /// 「设置 → 隐私和安全性 → 通知」里打开「允许桌面应用访问通知」；查询失败按已授权处理，避免误报。
+        /// </summary>
+        public static bool IsNotificationAccessAllowed()
+        {
+            // 数据库直读不依赖 WinRT 隐私权限：只要数据库监听活着就视为可用，不弹权限提示条。
+            if (ToastCaptureConfig.UseDatabase && ToastCaptureConfig.DatabaseActive) return true;
+
+            // 真实读到过至少一条通知 = 访问权限确实可用：覆盖未打包场景 GetAccessStatus 的假阴性，
+            // 避免打开设置页时下面这条提示误报。60s 内有效（轮询正常时会被持续刷新）。
+            long evidence = System.Threading.Volatile.Read(ref _lastSnapshotNonEmptyMs);
+            if (evidence > 0 && Environment.TickCount64 - evidence <= 60_000) return true;
+
+            try
+            {
+                return UserNotificationListener.Current.GetAccessStatus() == UserNotificationListenerAccessStatus.Allowed;
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug($"[通知权限] 查询访问权限失败：{ex.GetType().Name}: {ex.Message}");
+                return true;   // 查不出来就不提醒，别误报
+            }
+        }
         
         public async Task<(bool Success, string Message)> InitializeAsync()
         {
             StartHttpServer(); // 启动本地Http服务
+            ToastCaptureConfig.Changed += OnCaptureModeChanged;
+
+            if (ToastCaptureConfig.UseDatabase)
+            {
+                if (TryStartDatabaseCapture(out string dbError))
+                    return (true, "通知数据库监听已启动");
+                Logger.Warn($"[通知数据库] 启动失败（{dbError}），自动回退轮询");
+            }
+            return await InitializeWinRtAsync(resetBaseline: false).ConfigureAwait(false);
+        }
+
+        private bool TryStartDatabaseCapture(out string error)
+        {
+            StopDatabaseCapture();
+            var src = new ToastDatabaseSource(
+                onToast: toast =>
+                {
+                    Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
+                    if (!string.IsNullOrEmpty(toast.Title) || !string.IsNullOrEmpty(toast.Body))
+                        Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+                    OnToastDetected?.Invoke(toast);
+                },
+                onActivity: () => Volatile.Write(ref _lastPollAttemptUtcTicks, DateTime.UtcNow.Ticks),
+                onSnapshot: (count, maxId) =>
+                {
+                    _lastSnapshotCount = count;
+                    _lastSnapshotMaxId = (uint)Math.Clamp(maxId, 0, uint.MaxValue);
+                    Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
+                    if (count > 0) Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+                },
+                onFatal: OnDatabaseFatal);
+
+            if (!src.Start(out error))
+            {
+                src.Dispose();
+                ToastCaptureConfig.DatabaseActive = false;
+                return false;
+            }
+            _dbSource = src;
+            _usingDatabase = true;
+            ToastCaptureConfig.DatabaseActive = true;
+            return true;
+        }
+
+        private void StopDatabaseCapture()
+        {
+            _usingDatabase = false;
+            ToastCaptureConfig.DatabaseActive = false;
+            var src = System.Threading.Interlocked.Exchange(ref _dbSource, null);
+            if (src != null)
+            {
+                try { src.Dispose(); } catch { }
+            }
+        }
+
+        private void OnDatabaseFatal(string error)
+        {
+            if (!_usingDatabase) return;
+            _ = Task.Run(async () =>
+            {
+                if (!_usingDatabase) return;
+                StopDatabaseCapture();
+                Logger.Warn($"[通知数据库] 数据库不可用，自动回退轮询：{error}");
+                var (ok, msg) = await InitializeWinRtAsync(resetBaseline: true).ConfigureAwait(false);
+                if (!ok) Logger.Warn($"[通知轮询] 回退初始化失败：{msg}");
+            });
+        }
+
+        private void OnCaptureModeChanged()
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (ToastCaptureConfig.UseDatabase)
+                    {
+                        if (_usingDatabase) return;
+                        if (TryStartDatabaseCapture(out string err))
+                        {
+                            Logger.Info("[通知捕获] 已切换到数据库直读");
+                            return;
+                        }
+                        Logger.Warn($"[通知数据库] 启动失败（{err}），自动回退轮询");
+                    }
+                    else
+                    {
+                        if (!_usingDatabase)
+                        {
+                            // 已经在轮询：无需重建基线
+                            return;
+                        }
+                        StopDatabaseCapture();
+                        Logger.Info("[通知捕获] 已切换到轮询");
+                    }
+                    var (ok, msg) = await InitializeWinRtAsync(resetBaseline: true).ConfigureAwait(false);
+                    if (!ok) Logger.Warn($"[通知轮询] 切换后初始化失败：{msg}");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"[通知捕获] 切换模式异常：{ex.GetType().Name}: {ex.Message}");
+                }
+            });
+        }
+
+        private async Task<(bool Success, string Message)> InitializeWinRtAsync(bool resetBaseline)
+        {
             try
             {
-                _listener = UserNotificationListener.Current;
+                _listener ??= UserNotificationListener.Current;
+                if (resetBaseline)
+                {
+                    _initialized = false;
+                    _lastNotificationId = 0;
+                    _lastAcceptedCreationTicks = 0;
+                    _emptyObservedUtcTicks = 0;
+                    _pollSuspended = false;
+                    _recoverAttempts = 0;
+                    _lastPollDiag = "";
+                    _seenIds.Clear();
+                    _seenIdOrder.Clear();
+                }
 
                 // 必须在第一次 await 之前挂事件：await 之后续体会落到线程池（MTA），
                 // 而 UserNotificationListener 是 STA 亲和的对象，从 MTA 订阅会抛 COMException
-                // （本机实测就是这样，导致事件驱动从未生效、只能靠 2s 轮询）。
+                // （本机实测就是这样，导致事件驱动从未生效、只能靠定时轮询）。
                 HookNotificationEvent();
                 
-                var accessStatus = await _listener.RequestAccessAsync();
+                var accessStatus = await _listener.RequestAccessAsync().AsTask().ConfigureAwait(false);
                 
                 if (accessStatus == UserNotificationListenerAccessStatus.Allowed)
                 {
-                    var (timedOut, notifications, error) = await GetSnapshotAsync(PollTimeoutMs);
+                    var (timedOut, notifications, error) = await GetSnapshotAsync(PollTimeoutMs).ConfigureAwait(false);
                     if (timedOut)
                     {
                         LogPollDiag($"初始化取快照超时（>{PollTimeoutMs} ms），先启动轮询，交由重连逻辑处理", true);
                     }
-                    else
+                    else if (error != null)
                     {
-                        if (error != null) Logger.Warn($"[通知轮询] 初始化取快照异常：{error.GetType().Name}: {error.Message}");
-                        if (notifications != null && notifications.Count > 0)
-                            _lastNotificationId = notifications.Max(n => n.Id);
+                        // 启动首轮失败：保持 _initialized=false，下一轮成功时按基线处理、不把历史通知当新通知弹上岛
+                        Logger.Warn($"[通知轮询] 初始化取快照异常：{error.GetType().Name}: {error.Message}");
+                    }
+                    else if (notifications != null)
+                    {
                         // 把启动时已存在的 ID 都记为"见过"：否则它们会被回退护栏误判成"从未见过的新 ID"。
                         RememberSeenIds(notifications);
+                        if (notifications.Count > 0)
+                        {
+                            _lastNotificationId = notifications.Max(n => n.Id);
+                            _lastAcceptedCreationTicks = MaxCreationTicks(notifications);
+                            _lastSnapshotCount = notifications.Count;
+                            _lastSnapshotMaxId = _lastNotificationId;
+                            System.Threading.Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+                            System.Threading.Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
+                        }
+                        else
+                        {
+                            _lastSnapshotCount = 0;
+                            _emptyObservedUtcTicks = DateTime.UtcNow.Ticks;
+                        }
                         _initialized = true;
                     }
 
@@ -198,6 +368,8 @@ namespace NotchPeninsula
 
         public void Dispose()
         {
+            ToastCaptureConfig.Changed -= OnCaptureModeChanged;
+            StopDatabaseCapture();
             // 先摘事件：NotificationChanged 是系统级回调，留着会继续往已关闭的实例里投递。
             if (_notificationEventHooked && _listener != null)
             {
@@ -220,7 +392,7 @@ namespace NotchPeninsula
         {
             _pollKicked = true;
             // 不在事件回调里同步再调同一个 WinRT API（有重入风险）：丢到线程池立刻发起一轮，
-            // 比等 2s 定时器快一个数量级。取数本身多快取决于系统通知平台（本机实测 3s 上下）。
+            // 不等下一拍定时器，立刻发起一轮。取数本身多快取决于系统通知平台。
             System.Threading.ThreadPool.QueueUserWorkItem(static state =>
             {
                 var self = (ToastNotificationListener)state!;
@@ -230,7 +402,7 @@ namespace NotchPeninsula
 
         private void HookNotificationEvent()
         {
-            if (_notificationEventHooked || _listener == null) return;
+            if (_notificationEventHooked || _eventUnsupportedByEnvironment || _listener == null) return;
             try
             {
                 _listener.NotificationChanged += OnNotificationChanged;
@@ -239,9 +411,18 @@ namespace NotchPeninsula
             }
             catch (Exception ex)
             {
-                // 订阅失败不算致命：退回原来的 2s 定时轮询（延迟不倒退），慢的时候靠退避兜底。
+                // 订阅失败不算致命：退回短间隔定时轮询。
                 _fallbackPollMs = PollFallbackActiveMs;
-                Logger.Warn($"[通知轮询] 订阅 NotificationChanged 失败，保持 2s 定时轮询：{ex.GetType().Name}: {ex.Message}");
+                if (ex.HResult == unchecked((int)0x80070490))
+                {
+                    // 未打包桌面进程没有包身份是预期状态：NotificationChanged 不可用，只试这一次，不打 WARN 刷日志
+                    _eventUnsupportedByEnvironment = true;
+                    Logger.Info("[通知轮询] 当前进程无包身份，NotificationChanged 事件不可用（0x80070490），改用定时轮询");
+                }
+                else
+                {
+                    Logger.Warn($"[通知轮询] 订阅 NotificationChanged 失败（0x{ex.HResult:X8}），改用定时轮询：{ex.GetType().Name}: {ex.Message}");
+                }
             }
         }
 
@@ -288,15 +469,52 @@ namespace NotchPeninsula
             else Logger.Info($"[通知轮询] {diag}");
         }
 
+        private void RememberSeenId(uint id)
+        {
+            if (!_seenIds.Add(id)) return;
+            _seenIdOrder.Enqueue(id);
+            while (_seenIdOrder.Count > SeenIdCapacity) _seenIds.Remove(_seenIdOrder.Dequeue());
+        }
+
         private void RememberSeenIds(IReadOnlyList<UserNotification>? list)
         {
             if (list == null) return;
-            foreach (var notification in list)
+            for (int i = 0; i < list.Count; i++)
             {
-                if (!_seenIds.Add(notification.Id)) continue;
-                _seenIdOrder.Enqueue(notification.Id);
-                while (_seenIdOrder.Count > SeenIdCapacity) _seenIds.Remove(_seenIdOrder.Dequeue());
+                uint id;
+                try { id = list[i].Id; } catch { continue; }
+                RememberSeenId(id);
             }
+        }
+
+        /// <summary>通知创建时间（UTC ticks）；个别通知读取会抛（已被系统撤走），失败返回 0。</summary>
+        private static long SafeCreationTicks(UserNotification notification)
+        {
+            try { return notification.CreationTime.UtcDateTime.Ticks; }
+            catch { return 0; }
+        }
+
+        private static long MaxCreationTicks(IReadOnlyList<UserNotification> list)
+        {
+            long max = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                long t = SafeCreationTicks(list[i]);
+                if (t > max) max = t;
+            }
+            return max;
+        }
+
+        private static UserNotification PickNewestByCreation(IReadOnlyList<UserNotification> list)
+        {
+            UserNotification best = list[0];
+            long bestTicks = SafeCreationTicks(best);
+            for (int i = 1; i < list.Count; i++)
+            {
+                long t = SafeCreationTicks(list[i]);
+                if (t > bestTicks) { bestTicks = t; best = list[i]; }
+            }
+            return best;
         }
 
         private async Task<(bool TimedOut, IReadOnlyList<UserNotification>? Result, Exception? Error)> GetSnapshotAsync(int timeoutMs)
@@ -308,7 +526,7 @@ namespace NotchPeninsula
             {
                 var op = listener.GetNotificationsAsync(NotificationKinds.Toast);
                 var opTask = op.AsTask();
-                var finished = await Task.WhenAny(opTask, Task.Delay(timeoutMs));
+                var finished = await Task.WhenAny(opTask, Task.Delay(timeoutMs)).ConfigureAwait(false);
                 if (finished != opTask)
                 {
                     // 超时：先取消底层 WinRT 操作再放手。以前只是把 Task 搁置不管，
@@ -318,7 +536,7 @@ namespace NotchPeninsula
                         CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     return (true, null, null);
                 }
-                return (false, await opTask, null);
+                return (false, await opTask.ConfigureAwait(false), null);
             }
             catch (Exception ex)
             {
@@ -347,9 +565,9 @@ namespace NotchPeninsula
                 try
                 {
                     var accessTask = listener.RequestAccessAsync().AsTask();
-                    var done = await Task.WhenAny(accessTask, Task.Delay(PollTimeoutMs));
+                    var done = await Task.WhenAny(accessTask, Task.Delay(PollTimeoutMs)).ConfigureAwait(false);
                     if (done != accessTask) { LogRecoverFailure($"重新申请访问权限超时（>{PollTimeoutMs} ms）"); return; }
-                    access = await accessTask;
+                    access = await accessTask.ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -358,19 +576,34 @@ namespace NotchPeninsula
                 }
             }
 
-            var (timedOut, notifications, error) = await GetSnapshotAsync(PollTimeoutMs);
+            var (timedOut, notifications, error) = await GetSnapshotAsync(PollTimeoutMs).ConfigureAwait(false);
             if (timedOut) { LogRecoverFailure($"重连后取快照仍超时（>{PollTimeoutMs} ms）"); return; }
             if (error != null) { LogRecoverFailure($"重连后取快照异常：{error.GetType().Name}: {error.Message}"); return; }
             if (notifications == null) { LogRecoverFailure("重连后仍未取到快照"); return; }
 
             uint maxId = notifications.Count > 0 ? notifications.Max(n => n.Id) : 0;
-            if (maxId > 0) _lastNotificationId = maxId;
             _initialized = true;
-
             _lastSnapshotCount = notifications.Count;
             _lastSnapshotMaxId = maxId;
             System.Threading.Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
+
             RememberSeenIds(notifications);
+            if (notifications.Count > 0)
+            {
+                // 重连后以当前快照为新基线：断链期间积压的通知不补弹，只保证后续新通知正常捕获
+                _lastNotificationId = maxId;
+                _lastAcceptedCreationTicks = MaxCreationTicks(notifications);
+                _emptyObservedUtcTicks = 0;
+                System.Threading.Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+            }
+            else
+            {
+                _lastNotificationId = 0;
+                _lastAcceptedCreationTicks = 0;
+                _emptyObservedUtcTicks = DateTime.UtcNow.Ticks;
+                _seenIds.Clear();
+                _seenIdOrder.Clear();
+            }
 
             _pollSuspended = false;
             _lastPollDiag = "";   // 恢复后允许再落一条诊断（正常运行时的"快照为空/未前进"）
@@ -395,13 +628,15 @@ namespace NotchPeninsula
             // 先记"发起时刻"：渲染循环里的看门狗靠它判"轮询还在不在跑"（哪怕这一轮取不到数据）。
             System.Threading.Volatile.Write(ref _lastPollAttemptUtcTicks, DateTime.UtcNow.Ticks);
 
-            // 自适应节流：没到点、也没事件，就让这一轮空转。定时器仍每 2s 敲一次，
-            // 但真正打到系统通知平台的次数由这里的节拍决定（见字段区的说明）。
+            // 数据库直读模式：不碰 WinRT 轮询（后台 ToastDatabaseSource 线程负责捕获并回调上岛）。
+            if (_usingDatabase) return (null, null);
+
+            // 自适应节流：没到点、也没事件，就让这一轮空转。定时器每 1s 敲一次、
+            // 兜底也是 1s：in-flight 串行下取完下一拍就继续取（见字段区说明）。
             long gateTicks = Environment.TickCount64;
             bool kicked = _pollKicked;
             if (!kicked && gateTicks < System.Threading.Volatile.Read(ref _nextPollDueTicks))
                 return (null, null);
-            _pollKicked = false;
 
             if (_listener == null)
             {
@@ -425,27 +660,28 @@ namespace NotchPeninsula
 
             if (_pollSuspended)
             {
-                if (DateTime.UtcNow >= _nextRecoverUtc) await TryRecoverAsync();
+                if (DateTime.UtcNow >= _nextRecoverUtc) await TryRecoverAsync().ConfigureAwait(false);
                 return (null, "通知通道疑似失效，等待重连");
             }
 
             if (System.Threading.Interlocked.CompareExchange(ref _pollInFlight, 1, 0) != 0)
             {
                 LogPollDiag("上一次取快照仍未返回，本轮跳过");
-                return (null, null);
+                return (null, null);   // 保留 _pollKicked：这一轮取完下一拍立刻补取事件带来的新通知
             }
+            _pollKicked = false;
 
             int nextDelayMs = _fallbackPollMs;
             try
             {
                 long startedTicks = Environment.TickCount64;
-                var (timedOut, notifications, error) = await GetSnapshotAsync(PollTimeoutMs);
+                var (timedOut, notifications, error) = await GetSnapshotAsync(PollTimeoutMs).ConfigureAwait(false);
 
                 if (timedOut)
                 {
                     LogPollDiag($"取快照超时（>{PollTimeoutMs} ms）：判定通知通道失效，转入重连", true);
                     _pollSuspended = true;
-                    await TryRecoverAsync();
+                    await TryRecoverAsync().ConfigureAwait(false);
                     return (null, "取快照超时");
                 }
                 if (error != null) throw error;
@@ -455,15 +691,13 @@ namespace NotchPeninsula
                 System.Threading.Volatile.Write(ref _lastSnapshotUtcTicks, DateTime.UtcNow.Ticks);
 
                 long cost = Environment.TickCount64 - startedTicks;
-                if (cost > SlowPollWarnMs)
-                    Logger.Warn($"[通知轮询] 本次取快照耗时 {cost} ms，明显偏慢"
+                if (cost > SlowPollWarnMs && Environment.TickCount64 - _lastSlowPollWarnMs >= 60_000)
+                {
+                    _lastSlowPollWarnMs = Environment.TickCount64;
+                    Logger.Warn($"[通知轮询] 本次取快照耗时 {cost} ms（60s 内同类只记一条）"
                         + $"（发起线程={System.Threading.Thread.CurrentThread.GetApartmentState()}）");
+                }
 
-                // 慢一次就退避：下一次至少等 cost + 2s，别让 2s 的定时器去追一个 3.4s 的系统调用。
-                // 不用 cost*2：退避太狠会让通知延迟明显变差，cost+2s 已把占空比压到 ~60%。
-                if (cost >= SlowPollBackoffMs)
-                    nextDelayMs = (int)Math.Min(MaxPollIntervalMs, cost + 2000);
-                
                 if (notifications == null || notifications.Count == 0)
                 {
                     // 这里必须区分两种"空"：通知中心本来就空（正常），
@@ -476,55 +710,127 @@ namespace NotchPeninsula
                             ? "快照为空（通知中心当前没有通知），访问权限正常"
                             : $"快照为空且访问权限异常（GetAccessStatus={access}），通知会被静默丢弃",
                         access != UserNotificationListenerAccessStatus.Allowed);
+
+                    // 成功的空快照 = 通知中心已清空：水位线归零、清空已见 ID；记下观察时刻，
+                    // 之后只把「创建时间晚于这一刻」的通知当新通知（防止瞬时假空恢复后把旧历史重新弹上岛）。
+                    if (notifications != null)
+                    {
+                        bool hadState = _initialized && (_lastNotificationId != 0 || _seenIds.Count > 0);
+                        _emptyObservedUtcTicks = DateTime.UtcNow.Ticks;
+                        _lastAcceptedCreationTicks = 0;
+                        if (_initialized)
+                        {
+                            _lastNotificationId = 0;
+                            _seenIds.Clear();
+                            _seenIdOrder.Clear();
+                        }
+                        if (hadState) Logger.Info("[通知轮询] 通知中心已清空：水位线与已见 ID 已重置，等待新通知");
+                    }
                     return (null, null);
                 }
-                
-                var latestNotif = notifications.OrderByDescending(n => n.Id).First();
-                uint maxId = latestNotif.Id;
-                
-                if (maxId == 0)
+
+                Volatile.Write(ref _lastSnapshotNonEmptyMs, Environment.TickCount64);
+
+                // 单趟扫描：每轮只读 Id（轻量投影属性），顺便记已见 + 找最大 ID 对应通知。
+                // 不再对整份列表跑 LINQ / 逐条读 CreationTime；AppInfo / Toast XML 只在「确实有新通知」时解析那一条。
+                uint maxId = 0;
+                UserNotification? latestNotif = null;
+                for (int i = 0; i < notifications.Count; i++)
                 {
-                    LogPollDiag("快照里最大通知 ID 为 0，本轮忽略", true);
+                    var n = notifications[i];
+                    uint id;
+                    try { id = n.Id; } catch { continue; }
+                    RememberSeenId(id);
+                    if (id > maxId) { maxId = id; latestNotif = n; }
+                }
+                if (latestNotif == null || maxId == 0)
+                {
+                    LogPollDiag("快照里没有有效通知 ID，本轮忽略", true);
                     return (null, null);
                 }
-                
+
                 if (!_initialized)
                 {
                     _lastNotificationId = maxId;
+                    _lastAcceptedCreationTicks = SafeCreationTicks(latestNotif);
+                    _emptyObservedUtcTicks = 0;
                     _initialized = true;
-                    RememberSeenIds(notifications);   // 首次拿到的这批 ID 必须记为"见过"，否则会被回退护栏误判
                     return (null, "首次初始化完成");
                 }
 
-                if (maxId < _lastNotificationId && !_seenIds.Contains(maxId))
-                {
-                    Logger.Warn($"[通知轮询] 检测到通知 ID 回退（快照最大 ID={maxId} < 水位线={_lastNotificationId}，"
-                              + "且该 ID 从未出现过），判定计数器被重置，水位线已重置，后续通知恢复捕获");
-                    _lastNotificationId = maxId;
-                    RememberSeenIds(notifications);
-                    return (null, "通知 ID 回退，水位线已重置");
-                }
-                RememberSeenIds(notifications);
+                UserNotification? candidate = null;
 
-                if (maxId > _lastNotificationId)
+                if (_emptyObservedUtcTicks > 0)
+                {
+                    // 通知中心清空后的第一份非空快照（少见）：逐条比创建时间，只把晚于清空观察时刻的当新通知
+                    long emptyAt = _emptyObservedUtcTicks;
+                    _emptyObservedUtcTicks = 0;
+                    var newestNotif = PickNewestByCreation(notifications);
+                    long newestCreated = SafeCreationTicks(newestNotif);
+                    bool fresh = newestCreated > emptyAt;
+                    long maxCreated = MaxCreationTicks(notifications);
+                    _lastNotificationId = maxId;
+                    if (maxCreated > _lastAcceptedCreationTicks) _lastAcceptedCreationTicks = maxCreated;
+                    if (fresh)
+                    {
+                        LogPollDiag($"通知中心清空后检测到新通知 maxId={maxId}", false);
+                        candidate = newestNotif;
+                    }
+                    else
+                    {
+                        LogPollDiag("通知中心清空后首次快照只有旧通知（瞬时假空重放），不重复上岛", false);
+                        return (null, null);
+                    }
+                }
+                else if (maxId > _lastNotificationId)
                 {
                     _lastNotificationId = maxId;
-                    
-                    var toastData = ExtractToastData(latestNotif);
-                    
+                    long created = SafeCreationTicks(latestNotif);
+                    if (created > _lastAcceptedCreationTicks) _lastAcceptedCreationTicks = created;
+                    candidate = latestNotif;
+                }
+                else if (maxId < _lastNotificationId)
+                {
+                    // 未观察到空的 ID 回退（少见）：计数器被重置。凭创建时间区分新通知 / 旧历史重放，
+                    // 水位线一律跟随当前 maxId，避免旧水位线太高 + 低 ID 被 _seenIds 命中长期吞通知。
+                    var newestNotif = PickNewestByCreation(notifications);
+                    long newestCreated = SafeCreationTicks(newestNotif);
+                    bool fresh = newestCreated > _lastAcceptedCreationTicks;
+                    Logger.Info($"[通知轮询] 通知 ID 回退（maxId={maxId} < 水位线={_lastNotificationId}），"
+                        + $"最新创建时间{(fresh ? "晚于" : "不晚于")}已接受基线，按{(fresh ? "新通知上岛" : "旧历史重放忽略")}处理并重置水位线");
+                    _lastNotificationId = maxId;
+                    long maxCreated = MaxCreationTicks(notifications);
+                    if (maxCreated > _lastAcceptedCreationTicks) _lastAcceptedCreationTicks = maxCreated;
+                    if (fresh) candidate = newestNotif;
+                }
+                else
+                {
+                    // maxId 与水位线相同：通常没新通知（每轮只比一个 uint）；只有创建时间比基线更新才算新通知
+                    long created = SafeCreationTicks(latestNotif);
+                    if (created > _lastAcceptedCreationTicks)
+                    {
+                        _lastAcceptedCreationTicks = created;
+                        candidate = latestNotif;
+                        Logger.Info($"[通知轮询] maxId={maxId} 与水位线相同但创建时间更新，按新通知上岛");
+                    }
+                    else
+                    {
+                        LogPollDiag($"快照未前进：maxId={maxId}，已记录水位线={_lastNotificationId}，本轮忽略");
+                    }
+                }
+
+                if (candidate != null)
+                {
+                    var toastData = ExtractToastData(candidate);
                     if (toastData != null)
                     {
-                        toastData.NotificationId = latestNotif.Id;
-                        toastData.InternalNotification = latestNotif;
+                        toastData.NotificationId = candidate.Id;
+                        toastData.InternalNotification = candidate;
                         OnToastDetected?.Invoke(toastData);
                         return (toastData, null);
                     }
                 }
-                else
-                {
-                    LogPollDiag($"快照未前进：maxId={maxId}，已记录水位线={_lastNotificationId}，本轮忽略");
-                }
-                
+
                 return (null, null);
             }
             catch (Exception ex)
@@ -659,14 +965,14 @@ namespace NotchPeninsula
             {
                 if (_listener != null)
                 {
-                    var notifications = await _listener.GetNotificationsAsync(NotificationKinds.Toast);
+                    var notifications = await _listener.GetNotificationsAsync(NotificationKinds.Toast).AsTask().ConfigureAwait(false);
                     if (notifications != null)
                     {
-                        foreach (var notif in notifications)
+                        for (int i = 0; i < notifications.Count; i++)
                         {
                             try
                             {
-                                _listener.RemoveNotification(notif.Id);
+                                _listener.RemoveNotification(notifications[i].Id);
                             }
                             catch { }
                         }

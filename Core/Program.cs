@@ -42,6 +42,8 @@ namespace NotchPeninsula
                     // 实况窗展示媒体（默认关）：启动只落开关状态，真正的注册等检测到媒体后由控制器走 3 秒预览。
                     MediaLiveWindowController.SetEnabled((int)key.GetValue("MediaLiveWindow", 0) != 0);
                     MediaController.LyricDelayOffset = Convert.ToSingle(key.GetValue("LyricDelayOffset", 0f));
+                    // 通知捕获方式：缺省 0=数据库直读（老版本升级也自动走数据库），1=轮询。
+                    ToastCaptureConfig.Load((int)key.GetValue(ToastCaptureConfig.SettingKey, ToastCaptureConfig.Database));
                     NotchWindow.IsToastEnabled = (int)key.GetValue("ToastEnabled", 1) != 0;
                     SystemAwareness.UserEnabled = (int)key.GetValue("SystemAwarenessEnabled", 0) != 0;
                     // P5：感知内置项逐项显隐（缺省全开）
