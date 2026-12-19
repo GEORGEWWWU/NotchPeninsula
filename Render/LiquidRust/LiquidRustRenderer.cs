@@ -123,12 +123,7 @@ internal static unsafe class LiquidRustRenderer
 
     private static void ReleaseBuffers()
     {
-        foreach (var s in _results)
-        {
-            s.Result?.Dispose();
-            s.Result = null;
-        }
-        _results.Clear();
+        InvalidateResults();
         _content = Array.Empty<byte>();
         _pixels = Array.Empty<byte>();
         _srcBitmap?.Dispose();
@@ -136,6 +131,22 @@ internal static unsafe class LiquidRustRenderer
         _scaledBitmap?.Dispose();
         _scaledBitmap = null;
         _scaledW = _scaledH = 0;
+    }
+
+    /// <summary>
+    /// 作废成品缓存（保留 D3D12 设备 / PSO / 复用缓冲）。
+    /// 玻璃参数（材质档位）一变必须调用：缓存键只看背板版本与几何，不看材质数值，
+    /// 不清就会继续贴旧参数合成出来的位图，要等挪岛 / 桌面变化才更新。
+    /// </summary>
+    internal static void InvalidateResults()
+    {
+        foreach (var s in _results)
+        {
+            s.Result?.Dispose();
+            s.Result = null;
+        }
+        _results.Clear();
+        _glassLumOk = false;
     }
 
     private static void Invalidate()

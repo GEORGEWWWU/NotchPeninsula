@@ -237,6 +237,8 @@ namespace NotchPeninsula
             _fontHint = "";
             _soundHint = "";
             _jsCompatHint = "";
+            _jsDeclOpen = false;
+            _jsDeclHoverClose = false;
         }
 
         private void SelectPersonalizeOption(DropdownKind kind, int option)

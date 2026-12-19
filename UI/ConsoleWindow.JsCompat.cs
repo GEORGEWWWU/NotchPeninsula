@@ -28,6 +28,9 @@ namespace NotchPeninsula
         private int _jsCompatHoverCard = -1;
         private int _jsCompatHoverButton = -1;
         private int _jsCompatHoverLink = -1;
+        private bool _jsCompatHoverDecl;
+        private bool _jsDeclOpen;
+        private bool _jsDeclHoverClose;
 
         // ---- 几何 ----
 
@@ -69,6 +72,18 @@ namespace NotchPeninsula
             float x = JsRight - total;
             for (int i = 0; i < index; i++) x += JsLinkButtons[i].Width + JS_BTN_GAP;
             return new SKRect(x, JsPageTop, x + JsLinkButtons[index].Width, JsPageTop + JS_ACTION_H);
+        }
+
+        // 标题行「实验性」徽章右侧的「声明」按钮（点开弹窗）。
+        private SKRect JsDeclButtonRect
+        {
+            get
+            {
+                float titleW = _uiTextPaint.MeasureText("岛仔插件兼容");
+                float badgeW = _badgeTextPaint.MeasureText("实验性") + BADGE_PAD_X * 2f;
+                float left = JsLeft + titleW + 8f + badgeW + 12f;
+                return new SKRect(left, JsPageTop + 2f, left + 60f, JsPageTop + 26f);
+            }
         }
 
         private SKRect JsGlobalSwitchRect => new(JsRight - JS_SWITCH_W, JsActionsTop + 4f,
@@ -161,6 +176,7 @@ namespace NotchPeninsula
                     JsLeft + 16f, JsListTop + 34f, _subTextPaint);
                 DrawJsDropOverlay(canvas);
                 DrawJsErrorModal(canvas);
+                DrawJsDeclarationModal(canvas);
                 return;
             }
 
@@ -177,6 +193,7 @@ namespace NotchPeninsula
             DrawJsConfirmRemove(canvas);
             DrawJsDropOverlay(canvas);
             DrawJsErrorModal(canvas);
+            DrawJsDeclarationModal(canvas);
         }
 
         private void DrawJsHeader(SKCanvas canvas)
@@ -196,6 +213,7 @@ namespace NotchPeninsula
             _uiTextPaint.Color = _fgColor;
             canvas.DrawText(title, JsLeft, titleBaseline, _uiTextPaint);
             DrawInlineBadge(canvas, JsLeft + _uiTextPaint.MeasureText(title) + 8f, titleCenterY, "实验性");
+            DrawJsPill(canvas, JsDeclButtonRect, "声明", hovered: _jsCompatHoverDecl);
 
             for (int i = 0; i < JsLinkButtons.Length; i++)
                 DrawJsPill(canvas, JsLinkRect(i), JsLinkButtons[i].Text, hovered: _jsCompatHoverLink == i);
@@ -277,6 +295,12 @@ namespace NotchPeninsula
                 return true;
             }
 
+            if (_jsDeclOpen)
+            {
+                _jsDeclHoverClose = JsDeclCloseRect.Contains(x, y);
+                return true;
+            }
+
             if (_jsConfirmRemoveId.Length > 0)
             {
                 _jsConfirmHoverCancel = JsConfirmCancelRect.Contains(x, y);
@@ -322,12 +346,15 @@ namespace NotchPeninsula
             _jsCompatHoverButton = -1;
             _jsCompatHoverCard = -1;
             _jsCompatHoverLink = -1;
+            _jsCompatHoverDecl = false;
 
             for (int i = 0; i < JsActionButtons.Length; i++)
                 if (JsActionRect(i).Contains(x, y)) { _jsCompatHoverButton = i; return true; }
 
             for (int i = 0; i < JsLinkButtons.Length; i++)
                 if (JsLinkRect(i).Contains(x, y)) { _jsCompatHoverLink = i; return true; }
+
+            if (JsDeclButtonRect.Contains(x, y)) { _jsCompatHoverDecl = true; return true; }
 
             if (JsGlobalSwitchRect.Contains(x, y)) return true;
 
@@ -488,6 +515,84 @@ namespace NotchPeninsula
             return true;
         }
 
+        // ---- 岛仔兼容声明弹窗 ----
+
+        private SKRect JsDeclCardRect
+        {
+            get
+            {
+                float cx = (CONTENT_L + WIDTH - CONTENT_RM) / 2f;
+                float cy = (TITLE_BAR_HEIGHT + ContentBottom) / 2f;
+                float halfW = MathF.Min(310f, (WIDTH - CONTENT_RM - CONTENT_L) / 2f - 12f);
+                float halfH = MathF.Min(245f, (ContentBottom - TITLE_BAR_HEIGHT) / 2f - 10f);
+                return new SKRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
+            }
+        }
+
+        private SKRect JsDeclCloseRect
+        {
+            get
+            {
+                var r = JsDeclCardRect;
+                return new SKRect(r.Right - 16f - 84f, r.Bottom - 16f - 30f, r.Right - 16f, r.Bottom - 16f);
+            }
+        }
+
+        private static readonly (string Text, bool Heading)[] JsDeclarationBlocks =
+        [
+            ("本灵动岛内置岛仔插件兼容层，对接源项目「岛仔（Daozai）」及其插件仓库（原创代码采用 MIT License）。NPS 对岛仔插件的兼容为第三方独立互操作实现，仅依据公开的插件约定与 SDK 文档实现：不反编译、不修改、不干扰岛仔本体，不复制其核心代码。MIT 许可声明按原项目保留，品牌标识各归其权利人（MIT 不授予服务商标使用权）；本实现与岛仔官方无关，不代表任何官方合作或认证，按「现状」提供，不构成法律意见。", false),
+            ("加载时机", true),
+            ("与原生 DLL 插件一致：启动时扫描 plugins\\js 加载一次；在设置页导入 / 删除（含插件市场安装 / 卸载、拖入插件包）时即时热重载受影响的插件；不做后台周期轮询，也不监听目录变化。脚本的 Jint 预解析产物随包缓存，重载换包时自动重建。", false),
+            ("已知限制", true),
+            ("受兼容层实现所限，以下情况可能无法正常工作：", false),
+            ("1. 岛仔的外观插件无法正常使用，且暂无修复计划。", false),
+            ("2. 部分依赖岛仔特殊 API 的插件可能无法正常工作。", false),
+            ("遇到上述问题时，兼容层会记录日志并提示插件加载失败。欢迎在本项目 Github Issue、QQ 群反馈问题，我们会评估并尝试兼容。", false),
+        ];
+
+        private void DrawJsDeclarationModal(SKCanvas canvas)
+        {
+            if (!_jsDeclOpen) return;
+
+            _dynamicFillPaint.Color = new SKColor(0, 0, 0, 168);
+            canvas.DrawRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 4f, ContentBottom + 4f),
+                _dynamicFillPaint);
+
+            var card = JsDeclCardRect;
+            _dynamicFillPaint.Color = new SKColor(0x2C, 0x2C, 0x2E);
+            canvas.DrawRoundRect(card, 12f, 12f, _dynamicFillPaint);
+
+            float left = card.Left + 20f;
+            float maxW = card.Width - 40f;
+            _uiTextPaint.Color = _fgColor;
+            float y = card.Top + 34f;
+            canvas.DrawText("岛仔插件兼容声明", left, y, _uiTextPaint);
+
+            y += 26f;
+            float bottom = JsDeclCloseRect.Top - 12f;
+            foreach (var (text, heading) in JsDeclarationBlocks)
+            {
+                if (heading)
+                {
+                    y += 4f;
+                    _subTextPaint.Color = _fgColor;
+                }
+                else _subTextPaint.Color = SecondaryText;
+
+                float lineH = heading ? 19f : 17f;
+                foreach (string line in WrapJsText(text, _subTextPaint, maxW))
+                {
+                    if (y > bottom) break;
+                    canvas.DrawText(line, left, y, _subTextPaint);
+                    y += lineH;
+                }
+                y += heading ? 4f : 5f;
+            }
+            _subTextPaint.Color = SecondaryText;
+
+            DrawJsPill(canvas, JsDeclCloseRect, "知道了", primary: true, hovered: _jsDeclHoverClose);
+        }
+
         // ---- 移除确认弹窗 ----
 
         private SKRect JsConfirmCardRect
@@ -567,6 +672,18 @@ namespace NotchPeninsula
             // 错误弹窗比确认弹窗更「上层」：它可能是导入失败后紧接着弹出来的
             if (_jsErrorTitle.Length > 0) return HandleJsErrorClick(x, y);
 
+            // 声明弹窗：模态，点「知道了」或卡片外任意处关闭
+            if (_jsDeclOpen)
+            {
+                if (JsDeclCloseRect.Contains(x, y) || !JsDeclCardRect.Contains(x, y))
+                {
+                    _jsDeclOpen = false;
+                    _jsDeclHoverClose = false;
+                    Render();
+                }
+                return true;
+            }
+
             // 确认弹窗是模态：只认它自己的两个按钮，其它点击一律吃掉
             if (_jsConfirmRemoveId.Length > 0)
             {
@@ -620,6 +737,14 @@ namespace NotchPeninsula
             {
                 if (!JsLinkRect(i).Contains(x, y)) continue;
                 OpenJsLink(JsLinkButtons[i].Url);
+                return true;
+            }
+
+            if (JsDeclButtonRect.Contains(x, y))
+            {
+                _jsDeclOpen = true;
+                _jsDeclHoverClose = false;
+                Render();
                 return true;
             }
 
