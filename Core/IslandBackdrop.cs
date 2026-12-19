@@ -188,6 +188,10 @@ namespace NotchPeninsula
         // 一次几十微秒（100 次/秒 ≈ 0.5% 单核），跟 GDI 全屏回读不是一个量级。
         private const int DxgiCheckMs = 10;
 
+        // 桌面静止（DXGI 连续报无新帧）时的退避上限：仍保留 ~25 次/秒的发现频率，
+        // 桌面一变最多几十毫秒就能跟上；有 SetMask/动画/目标变更时立刻恢复满速。
+        private const int StaticIdlePollMaxMs = 40;
+
         /// <summary>
         /// DXGI 下实际的问询节拍：「抓屏刷新」选 0ms（不限速）时压到 2ms —— 桌面一变最多 2ms
         /// 就被发现，这才是"跟手"的下限；其余档仍按 10ms 问，抓不抓由档位闸门把关。
@@ -583,15 +587,43 @@ namespace NotchPeninsula
         private static void ThreadLoop()
         {
             bool idle = false;
+            // 连续「查完没新帧」的次数：桌面静止时按 2ms→4→8→…→StaticIdlePollMaxMs 退避，
+            // 避免 0ms 档 500 次/秒、普通档 100 次/秒的空查询；任何 SetMask/SetTarget/Expire 信号
+            // 或抓到新帧立刻回到正常节拍。
+            int idlePollStreak = 0;
             while (_run)
             {
                 // 等待上限 = 检查节拍（DXGI 2~10ms / GDI 80ms）：醒得勤只是去问一句"有新帧吗"，
                 // 真正抓不抓仍由下面的 minGap 把关，不会因为醒得勤就抓得勤。
                 // 下限 1ms：0ms 档下 CaptureGap 是 0，WaitOne(0) 会变成忙轮询把一个核烧满。
-                int waitMs = DxgiLive ? DxgiPollMs : Math.Min(CaptureGap, MinCaptureMs);
-                if (waitMs < 1) waitMs = 1;
-                _work.WaitOne(idle ? Timeout.Infinite : waitMs);
+                int baseWaitMs = DxgiLive ? DxgiPollMs : Math.Min(CaptureGap, MinCaptureMs);
+                if (baseWaitMs < 1) baseWaitMs = 1;
+
+                long nowTop = Environment.TickCount64;
+                bool pendingWork = _dirty
+                    || (_forceCap && nowTop - _forceCapMs < 600)
+                    || nowTop - _maskShapeMs < MaskSettleMs;
+                int waitMs = baseWaitMs;
+                if (DxgiLive && !pendingWork && idlePollStreak > 0)
+                    waitMs = Math.Min(StaticIdlePollMaxMs, baseWaitMs << Math.Min(idlePollStreak, 5));
+
+                // 还没到下一次允许抓取的间隔：直接睡到到点（或被 _work 信号提前叫醒），
+                // 否则 250ms / 500ms 档每 10ms 醒一次只是空转一次 minGap 判断。
+                if (!pendingWork && _lastMs > 0)
+                {
+                    int gapNow = CaptureGap;
+                    int minGapNow = DxgiLive ? Math.Max(gapNow, DxgiPollMs) : gapNow;
+                    long sinceLast = nowTop - _lastMs;
+                    if (sinceLast >= 0 && sinceLast < minGapNow)
+                    {
+                        long remaining = minGapNow - sinceLast;
+                        if (remaining > waitMs) waitMs = (int)Math.Min(remaining, 1000);
+                    }
+                }
+
+                bool signaled = idle ? _work.WaitOne(Timeout.Infinite) : _work.WaitOne(waitMs);
                 if (!_run) break;
+                if (signaled) idlePollStreak = 0;
 
                 if (_expire)
                 {
@@ -658,6 +690,7 @@ namespace NotchPeninsula
                     {
                         _lastMs = now; _statOk++; NoteCaptureOk();
                         _forceCap = false;   // 强制抓已兑现，恢复常规节拍
+                        idlePollStreak = 0;
                     }
                     else
                     {
@@ -665,7 +698,12 @@ namespace NotchPeninsula
                         // 桌面没变 / 隐身节流推迟，都只是「这轮不抓」，不是故障：
                         // Capture() 只在真正出错时才写失败阶段，靠它区分，别把正常跳过也算进连续失败
                         // （算进去会每隔几秒打一对「连续失败 / 抓屏恢复」，把日志淹掉）。
-                        if (_capFailStage == CapOk) _statSkipOnly++;
+                        if (_capFailStage == CapOk)
+                        {
+                            _statSkipOnly++;
+                            // 没出错但也没产出新帧 = 桌面大概率静止：下一轮开始退避
+                            if (!_forceCap && idlePollStreak < 6) idlePollStreak++;
+                        }
                         else { _statFail++; NoteCaptureFail(); }
                     }
                 }

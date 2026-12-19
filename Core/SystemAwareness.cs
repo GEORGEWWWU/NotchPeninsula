@@ -62,8 +62,22 @@ public static partial class SystemAwareness
     private const int UsbPollDivisor = 2;    // 约 1.4s
     private const int WifiPollDivisor = 4;   // 约 2.8s
 
-    /// <summary>用户开关（持久化 SystemAwarenessEnabled）。</summary>
-    public static bool UserEnabled { get; set; }
+    private static volatile bool _userEnabled;
+    private static readonly AutoResetEvent _wake = new(false);
+    private static volatile bool _primed;      // 基准值是否已建立（首轮只记录，不上岛）
+    private static volatile bool _suppressEvents; // 关闭→开启 / 切换分项后的静默基线轮，不补弹旧状态
+
+    /// <summary>用户开关（持久化 SystemAwarenessEnabled）。关闭时采样线程只阻塞等待，不做任何采样。</summary>
+    public static bool UserEnabled
+    {
+        get => _userEnabled;
+        set
+        {
+            if (_userEnabled == value) return;
+            _userEnabled = value;
+            try { _wake.Set(); } catch { }
+        }
+    }
 
     // P5：内置感知项逐项隐藏。分类对应 Category（volume/input/device/power），
     // 每项默认显示；总开关（UserEnabled）在此之前的 EffectiveEnabled 里已判定。
@@ -91,10 +105,19 @@ public static partial class SystemAwareness
 
     public static void SetCategoryEnabled(string key, bool enabled)
     {
-        if (!_categoryEnabled.ContainsKey(key)) return;
+        if (!_categoryEnabled.TryGetValue(key, out bool was)) return;
         _categoryEnabled[key] = enabled;
         Program.SaveSetting("AwarenessBuiltin_" + key, enabled ? 1 : 0);
-        if (!enabled) Clear();   // 关掉的项不该还留在待上岛队列里
+        if (!enabled)
+        {
+            Clear();   // 关掉的项不该还留在待上岛队列里
+        }
+        else if (!was)
+        {
+            // 重新打开某项：下一轮只建立新基线，不把关闭期间的变化补弹出来
+            _primed = false;
+            try { _wake.Set(); } catch { }
+        }
     }
 
     /// <summary>启动时恢复用：只落内存，不写注册表也不清队列。</summary>
@@ -125,7 +148,6 @@ public static partial class SystemAwareness
     private static string _lastUsb = "";
     private static string _lastWifi = "";
     private static string _lastPower = "";
-    private static bool _primed;               // 基准值是否已建立（首轮只记录，不上岛）
     private static int _tick;                  // 轮询计数，用于降频
 
     /// <summary>音量百分比 → 图标档位：静音 0；1-33 低 1；34-66 中 2；67-100 高 3。</summary>
@@ -154,6 +176,7 @@ public static partial class SystemAwareness
         lock (_threadLock)
         {
             _run = false;
+            try { _wake.Set(); } catch { }
             var t = _thread;
             if (t != null && t.IsAlive && !t.Join(1500))
                 Logger.Warn("[系统感知] 采样线程未在 1.5s 内退出（后台线程，迟早自行结束）");
@@ -214,7 +237,7 @@ public static partial class SystemAwareness
 
     private static void Enqueue(SystemAwarenessEvent e, string category = "")
     {
-        if (!EffectiveEnabled) return;
+        if (!EffectiveEnabled || _suppressEvents) return;
         // P5 优先级：总开关（EffectiveEnabled）> 分项开关。
         if (!string.IsNullOrEmpty(category) && !IsCategoryEnabled(category)) return;
         // 队列上限：用户连续拖动音量时不能把岛变成播报机。
@@ -232,14 +255,45 @@ public static partial class SystemAwareness
         triggeredAt = Stopwatch.GetTimestamp();
     }
 
+    private static void ReleaseAudioCache()
+    {
+        try { _device?.Dispose(); } catch { }
+        _device = null;
+        try { _enumerator?.Dispose(); } catch { }
+        _enumerator = null;
+        _lastVolume = -1;
+        _lastMute = false;
+        _lastVolumeTier = -1;
+    }
+
     private static void Loop()
     {
+        bool disabled = false;
         while (_run)
         {
+            if (!EffectiveEnabled)
+            {
+                // 关闭时完全停采样：进关闭态时释放一次 NAudio COM 对象，之后阻塞等开关，不空转。
+                if (!disabled)
+                {
+                    disabled = true;
+                    _primed = false;
+                    _tick = 0;
+                    ReleaseAudioCache();
+                }
+                try { _wake.WaitOne(); } catch { Thread.Sleep(500); }
+                continue;
+            }
+            disabled = false;
+
+            bool baselineTick = !_primed;
+            if (baselineTick) _suppressEvents = true;
             try { Sample(); }
             catch (Exception ex) { Logger.Debug($"[系统感知] 采样异常：{ex.Message}"); }
+            _suppressEvents = false;
 
-            for (int i = 0; i < PollIntervalMs / 50 && _run; i++) Thread.Sleep(50);
+            // 一轮只阻塞等一个周期；开关变化/停止会 Set 事件提前叫醒，不再用 50ms 分段空醒。
+            try { _wake.WaitOne(PollIntervalMs); } catch { Thread.Sleep(PollIntervalMs); }
         }
         Logger.Info("[系统感知] 采样线程已退出");
     }
@@ -252,13 +306,22 @@ public static partial class SystemAwareness
     {
         _tick++;
         BeginBatch(out _curBatchId, out _curTriggeredAt);
-        try { SampleAudio(); } catch { }
-        try { SampleInputMethod(); } catch { }
-        // 首轮必须全量采样：_primed 置位后各状态就靠这一轮建立的基准值比较。
-        if (!_primed || _tick % UsbPollDivisor == 0) { try { SampleUsb(); } catch { } }
-        if (!_primed || _tick % WifiPollDivisor == 0) { try { SampleWifi(); } catch { } }
-        try { SamplePower(); } catch { }
-        try { SampleDeviceLink(); } catch { }
+
+        // 分项关闭时连采样都不做（尤其音量要碰 NAudio COM、设备要枚举 SetupAPI）
+        if (IsCategoryEnabled("volume")) { try { SampleAudio(); } catch { } }
+        else if (_device != null || _enumerator != null) ReleaseAudioCache();
+
+        if (IsCategoryEnabled("input")) { try { SampleInputMethod(); } catch { } }
+
+        if (IsCategoryEnabled("device"))
+        {
+            // 首轮必须全量采样：_primed 置位后各状态就靠这一轮建立的基准值比较。
+            if (!_primed || _tick % UsbPollDivisor == 0) { try { SampleUsb(); } catch { } }
+            if (!_primed || _tick % WifiPollDivisor == 0) { try { SampleWifi(); } catch { } }
+            try { SampleDeviceLink(); } catch { }
+        }
+
+        if (IsCategoryEnabled("power")) { try { SamplePower(); } catch { } }
         _primed = true;
     }
 

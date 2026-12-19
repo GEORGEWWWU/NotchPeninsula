@@ -15,7 +15,13 @@ namespace NotchPeninsula
     /// </summary>
     public static partial class SystemAwareness
     {
-        private const int DeviceLinkPollDivisor = 2;   // 约 1.4s：拔插往往只断一两秒，3.5s 一轮会整段漏掉
+        private const int DeviceLinkPollDivisor = 4;   // 约 2.8s：插拔由 WM_DEVICECHANGE 强制立即查，轮询只做兜底
+        // adb 是外部进程：以前每轮（1.4s）都 Process.Start 一次。改成只在设备变化或 15s 低频兜底才查，
+        // 找不到 adb.exe 时缓存 5 分钟不再尝试。
+        private const long AdbProbeIntervalMs = 15_000;
+        private const long AdbMissingCacheMs = 5 * 60_000;
+        private static long _lastAdbProbeMs;
+        private static long _adbMissingUntilMs;
         private static readonly Stopwatch DeviceClock = Stopwatch.StartNew();
         private static Dictionary<string, string> _lastPnp = new(StringComparer.OrdinalIgnoreCase);
         private static HashSet<string> _lastAdb = new(StringComparer.OrdinalIgnoreCase);
@@ -81,14 +87,18 @@ namespace NotchPeninsula
 
             ApplyDeviceSnapshot(QueryPnpDevices(), now);
 
-            // adb：Android 手机（含通过 adb 识别的设备）
-            var adb = QueryAdbDevices();
-            foreach (string serial in adb)
+            // adb：Android 手机（含通过 adb 识别的设备）。节流：设备变化（forced）或每 15s 才起一次进程。
+            if (forced || now - _lastAdbProbeMs >= AdbProbeIntervalMs)
             {
-                if (_lastAdb.Contains(serial)) continue;
-                ReportConnected($"Android 设备 {MaskSerial(serial)}");
+                _lastAdbProbeMs = now;
+                var adb = QueryAdbDevices();
+                foreach (string serial in adb)
+                {
+                    if (_lastAdb.Contains(serial)) continue;
+                    ReportConnected($"Android 设备 {MaskSerial(serial)}");
+                }
+                _lastAdb = adb;
             }
-            _lastAdb = adb;
         }
 
         /// <summary>
@@ -102,6 +112,7 @@ namespace NotchPeninsula
             {
                 _lastPnp = new Dictionary<string, string>(current, StringComparer.OrdinalIgnoreCase);
                 _lastAdb = QueryAdbDevices();
+                _lastAdbProbeMs = now;   // 首轮已查过，避免同一轮 SampleDeviceLink 再起一次 adb
                 _devicePrimed = true;
                 // 基准里已有的设备就是「当前接着的设备」：汇总成一条上报，
                 // 否则用户开机时就插着的键鼠/蓝牙在岛上永远看不见。
@@ -522,6 +533,8 @@ namespace NotchPeninsula
         private static HashSet<string> QueryAdbDevices()
         {
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long now = Environment.TickCount64;
+            if (now < _adbMissingUntilMs) return set;   // 之前确认没有 adb.exe：冷却期内不再试
             try
             {
                 var psi = new ProcessStartInfo
@@ -535,9 +548,10 @@ namespace NotchPeninsula
                 };
                 using var p = Process.Start(psi);
                 if (p == null) return set;
+                if (!p.WaitForExit(1500)) { try { p.Kill(); } catch { } return set; }
                 string output = p.StandardOutput.ReadToEnd();
                 p.StandardError.ReadToEnd();
-                if (!p.WaitForExit(1500)) return set;
+                _adbMissingUntilMs = 0;
                 foreach (string line in output.Split('\n'))
                 {
                     string s = line.Trim();
@@ -549,7 +563,8 @@ namespace NotchPeninsula
             }
             catch
             {
-                // adb 不存在是常态，静默即可
+                // adb 不存在是常态：记 5 分钟冷却，别每轮都抛一次 Process.Start 异常
+                _adbMissingUntilMs = now + AdbMissingCacheMs;
             }
             return set;
         }
