@@ -778,7 +778,7 @@ namespace NotchPeninsula
         private static JsCompatEntry? MatchLocalDaozai(MarketPlugin mp)
         {
             foreach (var e in JsCompatService.Instance.Entries)
-                if (string.Equals(e.Id, mp.Id, StringComparison.OrdinalIgnoreCase)) return e;
+                if (e.Package is { } pkg && string.Equals(pkg.Id, mp.Id, StringComparison.OrdinalIgnoreCase)) return e;
             return null;
         }
 
@@ -1533,7 +1533,7 @@ namespace NotchPeninsula
             if (mp.IsDaozai)
             {
                 var dz = MatchLocalDaozai(mp);
-                if (dz == null || !dz.Enabled) return false;
+                if (dz?.Package == null || !dz.Enabled) return false;
                 if (dz.Package.Version.Length == 0) return false;
                 if (IsNpsTooOld(mp, out _)) return false;
                 return CompareVersions(mp.Version, dz.Package.Version) > 0;
@@ -2427,8 +2427,8 @@ namespace NotchPeninsula
                 var dz = MatchLocalDaozai(mp);
                 if (dz == null) return;
                 var (ok, msg) = JsCompatService.Instance.Remove(mp.Id);
-                SetMarketHint(msg, !ok);
-                if (ok) InvalidateMarketUpdateCount();
+                if (!ok) SetMarketHint(msg, true);
+                else { InvalidateMarketUpdateCount(); Render(); }
                 return;
             }
             var local = MatchLocalPlugin(mp);

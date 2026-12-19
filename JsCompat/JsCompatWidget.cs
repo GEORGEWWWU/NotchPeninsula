@@ -1,4 +1,4 @@
-﻿using NotchPeninsula.Plugins;
+using NotchPeninsula.Plugins;
 using SkiaSharp;
 
 namespace NotchPeninsula.JsCompat;
@@ -15,7 +15,8 @@ namespace NotchPeninsula.JsCompat;
 /// </summary>
 public sealed class JsCompatWidget : IAutoWidthWidget
 {
-    private const float CardTextSize = 15f;   // 折叠态只显示插件名，字号放大一点才撑得住那一行
+    // 折叠态只显示插件名：所有岛仔插件统一用同一个字号。
+    private const float CardTextSize = 15f;
 
     private readonly JsCompatEntry _entry;
     private IPluginHost? _host;
@@ -60,8 +61,12 @@ public sealed class JsCompatWidget : IAutoWidthWidget
         string name = Clip(_entry.Name, 20);
         if (name.Length == 0) return;
 
+        // 按字形度量把这一行垂直居中到折叠态槽位里（不要用固定 0.36×字号 的拍脑袋基线，
+        // 否则换字体 / 改字号后名字会偏高或偏低，和对齐的相邻插件不在一条线上）。
+        var fm = paint.FontMetrics;
+        float baseline = content.MidY + frame.TextOffsetY - (fm.Ascent + fm.Descent) * 0.5f;
         canvas.DrawText(Ellipsize(name, paint, content.Width), content.Left,
-            content.MidY + frame.TextOffsetY + CardTextSize * 0.36f, paint);
+            baseline, paint);
     }
 
     public WidgetHit HitTest(float x, float y, SKRect rect)

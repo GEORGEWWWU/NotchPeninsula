@@ -583,7 +583,7 @@ namespace NotchPeninsula
             var box = new SKRect(boxX, boxY, boxX + boxS, boxY + boxS);
             DrawSettingsCheckBox(canvas, box, isShown, hoverP > 0.5f, enabled);
 
-            string tag = isBuiltin ? "内置" : isJsCompat ? "JS" : "";
+            string tag = isBuiltin ? "内置" : isJsCompat ? "岛仔" : "";
             float tagW = tag.Length > 0 ? _subTextPaint.MeasureText(tag) + 14f : 0f;
             float textX = box.Right + 10f;
             string shownName = TruncateText(name, _uiTextPaint, DISPLAY_DRAG_X - 12f - textX - tagW);
@@ -2129,7 +2129,7 @@ namespace NotchPeninsula
                 canvas.DrawRoundRect(sr, sr.Height / 2f, sr.Height / 2f, _dynamicFillPaint);
 
                 _subTextPaint.TextSize = 13.5f;
-                _subTextPaint.Color = s == 0 || selected ? AccentText : _fgColor;
+                _subTextPaint.Color = selected ? _fgColor : SecondaryText;   // 选中只靠底色区分，文字不再用蓝色
                 string srcText = s == 0 ? "NPS原生" : "岛仔兼容";
                 float srcW = _subTextPaint.MeasureText(srcText);
                 canvas.DrawText(srcText, sr.MidX - srcW / 2f, sr.MidY + 4.8f, _subTextPaint);

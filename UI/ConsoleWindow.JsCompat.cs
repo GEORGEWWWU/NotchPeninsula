@@ -107,11 +107,17 @@ namespace NotchPeninsula
         /// 设置页里满地都是方角按钮会很吵，胶囊和小圆角卡片更搭。
         /// </summary>
         private void DrawJsPill(SKCanvas canvas, SKRect rect, string text,
-            bool primary = false, bool hovered = false, bool danger = false)
+            bool primary = false, bool hovered = false, bool danger = false, bool disabled = false)
         {
             float radius = rect.Height / 2f;
 
-            if (primary)
+            if (disabled)
+            {
+                _dynamicFillPaint.Color = Overlay(8);
+                canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
+                _subTextPaint.Color = Neutral(90);
+            }
+            else if (primary)
             {
                 _dynamicFillPaint.Color = AccentText.WithAlpha(hovered ? (byte)255 : (byte)225);
                 canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
@@ -225,8 +231,10 @@ namespace NotchPeninsula
         {
             DrawSettingsCard(canvas, card);
 
+            // 总开关关闭：下面整列置灰（标题、按钮、开关都变灰），并隐藏「运行中 / 已停用」等状态文字。
+            bool globalOff = !JsCompatService.Instance.GlobalEnabled;
             bool hasError = entry.Package.LoadError.Length > 0 || entry.LastError.Length > 0;
-            _uiTextPaint.Color = entry.Enabled ? _fgColor : SecondaryText;
+            _uiTextPaint.Color = globalOff ? Neutral(95) : entry.Enabled ? _fgColor : SecondaryText;
             canvas.DrawText(TruncateText(entry.Name, _uiTextPaint, card.Width - 320f),
                 card.Left + 16f, card.Top + 27f, _uiTextPaint);
 
@@ -237,14 +245,25 @@ namespace NotchPeninsula
                 : "运行中";
             string version = entry.Package.Version.Length > 0 ? $"v{entry.Package.Version} · " : "";
 
-            _subTextPaint.Color = hasError ? DangerText : SecondaryText;
-            canvas.DrawText(TruncateText(version + state, _subTextPaint, card.Width - 320f),
-                card.Left + 16f, card.Top + 47f, _subTextPaint);
+            if (globalOff)
+            {
+                _subTextPaint.Color = Neutral(95);
+                string onlyVer = version.TrimEnd(' ', '·');
+                if (onlyVer.Length > 0)
+                    canvas.DrawText(TruncateText(onlyVer, _subTextPaint, card.Width - 320f),
+                        card.Left + 16f, card.Top + 47f, _subTextPaint);
+            }
+            else
+            {
+                _subTextPaint.Color = hasError ? DangerText : SecondaryText;
+                canvas.DrawText(TruncateText(version + state, _subTextPaint, card.Width - 320f),
+                    card.Left + 16f, card.Top + 47f, _subTextPaint);
+            }
             _subTextPaint.Color = SecondaryText;
 
-            DrawJsPill(canvas, JsCardConfigRect(card), "配置", hovered: _jsCompatHoverCard == index);
-            DrawJsPill(canvas, JsCardRemoveRect(card), "移除", danger: true);
-            DrawSettingsSwitch(canvas, JsCardSwitchRect(card), entry.Enabled, false);
+            DrawJsPill(canvas, JsCardConfigRect(card), "配置", hovered: _jsCompatHoverCard == index && !globalOff, disabled: globalOff);
+            DrawJsPill(canvas, JsCardRemoveRect(card), "移除", danger: true, disabled: globalOff);
+            DrawSettingsSwitch(canvas, JsCardSwitchRect(card), entry.Enabled, false, enabled: !globalOff);
         }
 
         // ---- 交互 ----
@@ -563,7 +582,9 @@ namespace NotchPeninsula
                     string id = _jsConfirmRemoveId;
                     _jsConfirmRemoveId = "";
                     var (ok, msg) = JsCompatService.Instance.Remove(id);
-                    SetJsCompatHint(msg, !ok);
+                    // 移除成功不弹提示（列表里少了一张卡就是反馈）；只有失败才在页内报错。
+                    if (!ok) SetJsCompatHint(msg, true);
+                    else Render();
                     return true;
                 }
 
@@ -592,7 +613,7 @@ namespace NotchPeninsula
             if (JsGlobalSwitchRect.Contains(x, y))
             {
                 service.GlobalEnabled = !service.GlobalEnabled;
-                SetJsCompatHint(service.GlobalEnabled ? "总开关已打开" : "总开关已关闭，所有岛仔插件停止刷新");
+                Render();   // 不再弹「已打开/已关闭」提示：总开关本身与下方置灰就是反馈
                 return true;
             }
 
@@ -602,6 +623,9 @@ namespace NotchPeninsula
                 OpenJsLink(JsLinkButtons[i].Url);
                 return true;
             }
+
+            // 总开关关闭时下面整列置灰 = 不可操作（配置 / 移除 / 单插件开关都等总开关打开后再点）。
+            if (!service.GlobalEnabled) return true;
 
             var entries = service.Entries;
             int shown = Math.Min(entries.Count, JsVisibleCards());
