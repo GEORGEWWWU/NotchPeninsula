@@ -22,6 +22,11 @@ public sealed class JsCompatEntry
     public string StoragePath = "";
     public double LastDurationMs;
 
+    /// <summary>Jint 预解析产物：绑定到当前 <see cref="Package"/> 实例，只在后台刷新线程读写；
+    /// 包被热重载替换后 <see cref="PreparedFor"/> 引用不再相等，下一轮自动重新准备。</summary>
+    internal Jint.Prepared<Acornima.Ast.Script>? Prepared;
+    internal IslandPackage? PreparedFor;
+
     /// <summary>
     /// 包已经从插件目录删掉了。宿主没有反注册组件的 API，条目只能留在 <c>_retired</c> 里，
     /// 所以折叠态 / 详情页都要认这个标志 —— 否则「移除」之后岛上还挂着那一行名字。
@@ -272,7 +277,11 @@ public sealed class JsCompatService
         _worker = null;
     }
 
-    /// <summary>重新扫描目录：已有的按 Id 原地更新（组件不重建），新增的注册组件，删掉的清空内容。</summary>
+    /// <summary>
+    /// 重新扫描目录（热重载入口）：只在「导入 / 删除」这类显式动作时由调用方触发，
+    /// 另有启动 <see cref="Initialize"/> 时扫描一次；没有周期轮询。
+    /// 已有的按 Id 原地替换包并清掉预解析脚本，新增的注册组件，删掉的退休摘除。
+    /// </summary>
     public void Rescan()
     {
         var packages = IslandPackage.Scan();
@@ -283,7 +292,7 @@ public sealed class JsCompatService
             if (byId.TryGetValue(entry.Id, out var pkg))
             {
                 entry.Package = pkg;
-                entry.NextRunTick = 0;
+                entry.NextRunTick = 0;   // 脚本变没变由 RunEntry 的 PreparedFor 引用比较兜底，换了会自动重准备
                 byId.Remove(entry.Id);
             }
             else if (PackageGone(entry.Package.SourcePath))
@@ -653,7 +662,13 @@ public sealed class JsCompatService
         EnsureSources(entry);
 
         var input = BuildInput(entry, actionId);
-        string raw = IslandRuntime.Execute(pkg.Script, input.ToJsonString(), out double ms, out string error);
+        if (!ReferenceEquals(entry.PreparedFor, pkg))
+        {
+            entry.PreparedFor = pkg;
+            entry.Prepared = IslandRuntime.TryPrepare(pkg.Script, out var prepared) ? prepared : null;
+        }
+        string raw = IslandRuntime.Execute(pkg.Script, entry.Prepared, input.ToJsonString(),
+            out double ms, out string error);
         // 画布里的 image 图元要按包内相对路径解析：把解析器带下去，图片在后台线程就解码好
         var output = IslandRuntime.Parse(raw, ms, error, pkg.ResolveAsset);
         entry.LastDurationMs = ms;

@@ -39,19 +39,37 @@ internal static unsafe class LiquidRustRenderer
     /// <summary>亮度是否来自一张真正合成出来的玻璃图（未合成时 _glassLum 是 0，不能当纯黑用）。</summary>
     internal static bool HasLuminance => _glassLumOk;
 
-    // PSO/root signature 只在尺寸变化时重建：每帧 CreateGraphicsPipelineState 会直接掉帧。
+    // PSO/root signature 按 (w,h) 缓存：岛体与实况窗面板会交替两种尺寸，各留一槽避免每帧重建；
+    // 槽数封顶防动画期无限增长（淘汰最久未用的那套并释放）。
     private sealed class PipelineCache
     {
         public int W, H;
+        public long LastUse;
         public IntPtr Root, Glass, PyrRoot, First, Down, Blit;
         public bool Valid => Root != IntPtr.Zero && Glass != IntPtr.Zero && PyrRoot != IntPtr.Zero
             && First != IntPtr.Zero && Down != IntPtr.Zero && Blit != IntPtr.Zero;
     }
-    private static PipelineCache? _pipelines;
+    private const int PipelineCacheCap = 3;
+    private static readonly List<PipelineCache> _pipelines = new();
+
+    private static void ReleasePipelines(PipelineCache c)
+    {
+        foreach (IntPtr p in new[] { c.Blit, c.Down, c.First, c.PyrRoot, c.Glass, c.Root })
+            if (p != IntPtr.Zero) Marshal.Release(p);
+        c.Root = c.Glass = c.PyrRoot = c.First = c.Down = c.Blit = IntPtr.Zero;
+    }
 
     private static PipelineCache? GetPipelines(int w, int h)
     {
-        if (_pipelines is { } c && c.W == w && c.H == h && c.Valid) return c;
+        for (int i = 0; i < _pipelines.Count; i++)
+        {
+            var c = _pipelines[i];
+            if (c.W == w && c.H == h && c.Valid)
+            {
+                c.LastUse = Environment.TickCount64;
+                return c;
+            }
+        }
         byte[] vs = Shader("glass_vs.cso");
         byte[] ps = Shader("glass_ps.cso");
         byte[] pvs = Shader("pyramid_vs_full.cso");
@@ -70,24 +88,60 @@ internal static unsafe class LiquidRustRenderer
         next.Blit = D3D12Context.CreatePipeline(next.PyrRoot, pvs, pblit, D3D12Context.DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, false);
         if (!next.Valid)
         {
-            foreach (IntPtr p in new[] { next.Blit, next.Down, next.First, next.PyrRoot, next.Glass, next.Root })
-                if (p != IntPtr.Zero) Marshal.Release(p);
-            _pipelines = null;
+            ReleasePipelines(next);
             _lastError = D3D12Context.DebugState;
             return null;
         }
-        foreach (IntPtr p in new[] { _pipelines?.Blit ?? IntPtr.Zero, _pipelines?.Down ?? IntPtr.Zero,
-                                     _pipelines?.First ?? IntPtr.Zero, _pipelines?.PyrRoot ?? IntPtr.Zero,
-                                     _pipelines?.Glass ?? IntPtr.Zero, _pipelines?.Root ?? IntPtr.Zero })
-            if (p != IntPtr.Zero) Marshal.Release(p);
-        _pipelines = next;
+        if (_pipelines.Count >= PipelineCacheCap)
+        {
+            int oldest = 0;
+            for (int i = 1; i < _pipelines.Count; i++)
+                if (_pipelines[i].LastUse < _pipelines[oldest].LastUse) oldest = i;
+            ReleasePipelines(_pipelines[oldest]);
+            _pipelines.RemoveAt(oldest);
+        }
+        next.LastUse = Environment.TickCount64;
+        _pipelines.Add(next);
         return next;
     }
     internal static string DebugState => string.IsNullOrEmpty(_lastError) ? D3D12Context.DebugState : _lastError;
 
+    // ── 可复用的大缓冲：帧间只覆写，不再每次合成都 new 几 MB 的 LOH ──
+    private static byte[] _content = Array.Empty<byte>();
+    private static byte[] _pixels = Array.Empty<byte>();
+    private static SKBitmap? _srcBitmap;
+    private static SKBitmap? _scaledBitmap;
+    private static int _scaledW, _scaledH;
+
+    private static byte[] EnsureBuf(byte[] buf, int need)
+    {
+        if (buf.Length < need) return new byte[need];
+        // 展开态结束后把过大的旧缓冲缩回去（>4 倍且 >1MB），别长期占着
+        if (buf.Length > need * 4 && buf.Length > (1 << 20)) return new byte[need];
+        return buf;
+    }
+
+    private static void ReleaseBuffers()
+    {
+        foreach (var s in _results)
+        {
+            s.Result?.Dispose();
+            s.Result = null;
+        }
+        _results.Clear();
+        _content = Array.Empty<byte>();
+        _pixels = Array.Empty<byte>();
+        _srcBitmap?.Dispose();
+        _srcBitmap = null;
+        _scaledBitmap?.Dispose();
+        _scaledBitmap = null;
+        _scaledW = _scaledH = 0;
+    }
+
     private static void Invalidate()
     {
-        // 资源全部按帧重建；这里只清错误状态，保留设备以免反复初始化。
+        // 释放缓存位图与复用缓冲（GPU 设备保留，避免反复初始化）
+        ReleaseBuffers();
         _lastError = "";
     }
 
@@ -95,12 +149,56 @@ internal static unsafe class LiquidRustRenderer
     /// src 是桌面抓屏在画布中的源矩形；w/h 是折射结果的像素尺寸；
     /// radiusTop/radiusBottom 是岛体上下圆角（px）。返回 BGRA8888 的合成位图。
     /// </summary>
-    // 成品缓存（对齐 LiquidGlass.Compose 的 version 口径）：背板版本与几何参数都没变时直接复用，
-    // 避免岛体 + 面板两个尺寸交替导致的每帧 D3D12 全管线重建（每秒 100+ 次合成会压出驱动层内存破坏）。
-    private static int _cacheVer = -1;
-    private static SKRect _cacheSrc;
-    private static float _cacheW, _cacheH, _cacheRT, _cacheRB, _cacheFlare;
-    private static SKBitmap? _cacheResult;
+    // ── 成品缓存：多槽 LRU（岛体 + 面板各一槽互相不顶掉），淘汰时释放旧位图 ──
+    private sealed class ResultSlot
+    {
+        public int Ver;
+        public SKRect Src;
+        public float W, H, RT, RB, Flare;
+        public SKBitmap? Result;
+        public long LastUse;
+    }
+    private const int ResultCacheCap = 2;
+    private static readonly List<ResultSlot> _results = new();
+
+    private static ResultSlot? FindResult(int version, SKRect src, float w, float h,
+        float radiusTop, float radiusBottom, float flare)
+    {
+        for (int i = 0; i < _results.Count; i++)
+        {
+            var s = _results[i];
+            if (s.Result == null || s.Ver != version) continue;
+            if (MathF.Abs(s.W - w) < 0.5f && MathF.Abs(s.H - h) < 0.5f
+                && MathF.Abs(s.RT - radiusTop) < 0.5f && MathF.Abs(s.RB - radiusBottom) < 0.5f
+                && MathF.Abs(s.Flare - flare) < 0.5f
+                && MathF.Abs(s.Src.Left - src.Left) < 0.5f && MathF.Abs(s.Src.Top - src.Top) < 0.5f
+                && MathF.Abs(s.Src.Right - src.Right) < 0.5f && MathF.Abs(s.Src.Bottom - src.Bottom) < 0.5f)
+            {
+                s.LastUse = Environment.TickCount64;
+                return s;
+            }
+        }
+        return null;
+    }
+
+    private static void StoreResult(int version, SKRect src, float w, float h,
+        float radiusTop, float radiusBottom, float flare, SKBitmap result)
+    {
+        if (_results.Count >= ResultCacheCap)
+        {
+            int oldest = 0;
+            for (int i = 1; i < _results.Count; i++)
+                if (_results[i].LastUse < _results[oldest].LastUse) oldest = i;
+            _results[oldest].Result?.Dispose();
+            _results.RemoveAt(oldest);
+        }
+        _results.Add(new ResultSlot
+        {
+            Ver = version, Src = src, W = w, H = h,
+            RT = radiusTop, RB = radiusBottom, Flare = flare,
+            Result = result, LastUse = Environment.TickCount64,
+        });
+    }
 
     internal static SKBitmap? Compose(SKImage backdrop, int version, SKRect src, float w, float h,
         float radiusTop, float radiusBottom, float flare)
@@ -123,45 +221,59 @@ internal static unsafe class LiquidRustRenderer
             _lastError = $"src 越界夹取 ({src.Left:F0},{src.Top:F0},{src.Right:F0},{src.Bottom:F0})→({cl:F0},{ct:F0},{cr:F0},{cb:F0}) 背板 {backdrop.Width}x{backdrop.Height}";
             src = new SKRect(cl, ct, cr, cb);
         }
-        if (version == _cacheVer && _cacheResult != null
-            && MathF.Abs(_cacheW - w) < 0.5f && MathF.Abs(_cacheH - h) < 0.5f
-            && MathF.Abs(_cacheRT - radiusTop) < 0.5f && MathF.Abs(_cacheRB - radiusBottom) < 0.5f
-            && MathF.Abs(_cacheFlare - flare) < 0.5f
-            && MathF.Abs(_cacheSrc.Left - src.Left) < 0.5f && MathF.Abs(_cacheSrc.Top - src.Top) < 0.5f
-            && MathF.Abs(_cacheSrc.Right - src.Right) < 0.5f && MathF.Abs(_cacheSrc.Bottom - src.Bottom) < 0.5f)
-        {
-            return _cacheResult;
-        }
+        if (FindResult(version, src, w, h, radiusTop, radiusBottom, flare) is { Result: { } hit })
+            return hit;
         int iw = Math.Max(1, (int)MathF.Round(w));
         int ih = Math.Max(1, (int)MathF.Round(h));
         try
         {
             if (!D3D12Context.EnsureInit()) { _lastError = D3D12Context.DebugState; return null; }
 
-            // 1) content：从抓屏按 src 区域缩放到目标尺寸，转 BGRA
-            var content = new byte[iw * ih * 4];
-            using (var source = new SKBitmap(backdrop.Width, backdrop.Height, SKColorType.Bgra8888, SKAlphaType.Premul))
+            // 1) content：只读 src 覆盖的那一小块背板（不再整张背板读一遍进内存）
+            int need = iw * ih * 4;
+            _content = EnsureBuf(_content, need);
+            _pixels = EnsureBuf(_pixels, need);
+            byte[] content = _content, pixels = _pixels;
+            int rx = Math.Max(0, (int)MathF.Floor(src.Left));
+            int ry = Math.Max(0, (int)MathF.Floor(src.Top));
+            int rw = Math.Min(backdrop.Width - rx, (int)MathF.Ceiling(src.Right) - rx);
+            int rh = Math.Min(backdrop.Height - ry, (int)MathF.Ceiling(src.Bottom) - ry);
+            if (rw < 1 || rh < 1) return null;
+            if (_srcBitmap == null || _srcBitmap.Width != rw || _srcBitmap.Height != rh)
             {
-                if (source.GetPixels() == IntPtr.Zero) return null;
-                if (!backdrop.ReadPixels(source.Info, source.GetPixels(), source.RowBytes, 0, 0)) return null;
-                using var scaled = new SKBitmap(iw, ih, SKColorType.Bgra8888, SKAlphaType.Premul);
-                if (scaled.GetPixels() == IntPtr.Zero) return null;
-                using var canvas = new SKCanvas(scaled);
-                canvas.Clear(SKColors.Transparent);
-                canvas.DrawBitmap(source, src, new SKRect(0, 0, iw, ih));
-                // 行距比 iw*4 宽时整块拷贝会按 content 长度截断错行，按行搬。
-                int srcRow = scaled.RowBytes;
-                if (srcRow * ih == content.Length) Marshal.Copy(scaled.GetPixels(), content, 0, content.Length);
-                else
-                    for (int y = 0; y < ih; y++)
-                        Marshal.Copy(IntPtr.Add(scaled.GetPixels(), y * srcRow), content, y * iw * 4, iw * 4);
+                _srcBitmap?.Dispose();
+                _srcBitmap = new SKBitmap(rw, rh, SKColorType.Bgra8888, SKAlphaType.Premul);
             }
+            var source = _srcBitmap;
+            if (source.GetPixels() == IntPtr.Zero) return null;
+            if (!backdrop.ReadPixels(source.Info, source.GetPixels(), source.RowBytes, rx, ry)) return null;
+            if (_scaledBitmap == null || _scaledW != iw || _scaledH != ih)
+            {
+                _scaledBitmap?.Dispose();
+                _scaledBitmap = new SKBitmap(iw, ih, SKColorType.Bgra8888, SKAlphaType.Premul);
+                _scaledW = iw; _scaledH = ih;
+            }
+            var scaled = _scaledBitmap;
+            if (scaled.GetPixels() == IntPtr.Zero) return null;
+            using (var canvas = new SKCanvas(scaled))
+            {
+                canvas.Clear(SKColors.Transparent);
+                canvas.DrawBitmap(source,
+                    new SKRect(src.Left - rx, src.Top - ry, src.Right - rx, src.Bottom - ry),
+                    new SKRect(0, 0, iw, ih));
+            }
+            // 行距比 iw*4 宽时整块拷贝会按 content 长度截断错行，按行搬。
+            int srcRow = scaled.RowBytes;
+            if (srcRow * ih == need) Marshal.Copy(scaled.GetPixels(), content, 0, need);
+            else
+                for (int y = 0; y < ih; y++)
+                    Marshal.Copy(IntPtr.Add(scaled.GetPixels(), y * srcRow), content, y * iw * 4, iw * 4);
 
             var pipes = GetPipelines(iw, ih);
             if (pipes == null) return null;
             IntPtr rootSig = pipes.Root, glassPso = pipes.Glass, pyrRoot = pipes.PyrRoot;
             IntPtr psoFirst = pipes.First, psoDown = pipes.Down, blitPso = pipes.Blit;
-            IntPtr srvHeap = IntPtr.Zero, tex = IntPtr.Zero, pyrTex = IntPtr.Zero;
+            IntPtr srvHeap = IntPtr.Zero, tex = IntPtr.Zero;
             D3D12Context.Pyramid? pyramid = null;
             try
             {
@@ -220,7 +332,6 @@ internal static unsafe class LiquidRustRenderer
                     0f, -1f, 0f, 0f,
                     0f, 0f, 0f, 0f,
                 ];
-                var pixels = new byte[iw * ih * 4];
                 fixed (float* gp = globals) fixed (byte* op = pixels)
                 {
                     // 第二个表是初始 content blit 的采样源：必须是槽 2 的 content 纹理，
@@ -232,8 +343,8 @@ internal static unsafe class LiquidRustRenderer
                 }
 
                 var result = new SKBitmap(iw, ih, SKColorType.Bgra8888, SKAlphaType.Premul);
-                if (result.GetPixels() == IntPtr.Zero) return null;
-                Marshal.Copy(pixels, 0, result.GetPixels(), pixels.Length);
+                if (result.GetPixels() == IntPtr.Zero) { result.Dispose(); return null; }
+                Marshal.Copy(pixels, 0, result.GetPixels(), need);
 
                 // 与画布转储同档位：NPS_RUST_DUMP=1 为 2s 节流，=2 为 300ms 高频档。
                 string dumpMode = Environment.GetEnvironmentVariable("NPS_RUST_DUMP") ?? "";
@@ -263,24 +374,20 @@ internal static unsafe class LiquidRustRenderer
                     _glassLum = (int)(((sb / n) * 29 + (sg / n) * 150 + (sr / n) * 77) >> 8);
                     _glassLumOk = true;
                 }
-                _cacheVer = version;
-                _cacheSrc = src;
-                _cacheW = w; _cacheH = h;
-                _cacheRT = radiusTop; _cacheRB = radiusBottom; _cacheFlare = flare;
-                _cacheResult = result;
+                StoreResult(version, src, w, h, radiusTop, radiusBottom, flare, result);
                 return result;
             }
             finally
             {
                 pyramid?.Dispose();
-                foreach (IntPtr p in new[] { pyrTex, tex, srvHeap })
-                    if (p != IntPtr.Zero) Marshal.Release(p);
+                if (tex != IntPtr.Zero) Marshal.Release(tex);
+                if (srvHeap != IntPtr.Zero) Marshal.Release(srvHeap);
             }
         }
         catch (Exception ex)
         {
-                _lastError = "[液态玻璃] " + ex.Message;
             Invalidate();
+            _lastError = "[液态玻璃] " + ex.Message;
             return null;
         }
     }

@@ -114,7 +114,28 @@ public static class IslandRuntime
         catch { }
     }
 
+    /// <summary>预解析 / 预分析脚本（Jint 的 Prepared 可跨引擎复用且线程安全）。
+    /// 失败返回 false，调用方退回每次直接执行原文本。</summary>
+    internal static bool TryPrepare(string script, out Jint.Prepared<Acornima.Ast.Script> prepared)
+    {
+        try
+        {
+            prepared = Engine.PrepareScript(script, "island.js", false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug($"[JsCompat] 脚本预解析失败，回退逐次解析：{ex.Message}");
+            prepared = default;
+            return false;
+        }
+    }
+
     public static string Execute(string script, string inputJson, out double elapsedMs, out string error)
+        => Execute(script, prepared: null, inputJson, out elapsedMs, out error);
+
+    public static string Execute(string script, Jint.Prepared<Acornima.Ast.Script>? prepared, string inputJson,
+        out double elapsedMs, out string error)
     {
         var sw = Stopwatch.StartNew();
         error = "";
@@ -130,7 +151,9 @@ public static class IslandRuntime
 
             engine.SetValue("__nps_input", inputJson);
             engine.Execute(ConsolePrelude);   // 岛仔的 QuickJS 环境自带 console，Jint 没有
-            engine.Execute(script);
+            // 有预解析产物就直接复用（省掉每轮重新 parse + 静态分析）；否则按原文执行
+            if (prepared is { } p) engine.Execute(p);
+            else engine.Execute(script);
 
             // 入口按全局函数名调用（岛仔 SDK v1 的约定）。没有 refresh 就当「本帧不显示」。
             engine.Execute(

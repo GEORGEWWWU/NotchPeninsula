@@ -241,7 +241,7 @@ namespace NotchPeninsula
 
         private int HitGlassTrack(int x, int y)
         {
-            if ((!Renderer.IslandLiquidGlass && !Renderer.IslandLiquidRust)
+            if (!Renderer.IslandLiquidRust
                 || y < TITLE_BAR_HEIGHT || y >= ContentBottom) return -1;
             for (int i = 0; i < IslandGlassParams.Count; i++)
             {

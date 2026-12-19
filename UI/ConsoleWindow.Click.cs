@@ -255,7 +255,7 @@ namespace NotchPeninsula
                     Renderer.IslandMaterialIndex = MaterialOrder[Math.Clamp(option, 0, MaterialOrder.Length - 1)];
                     Renderer.ApplyThemeColors();
                     Program.SaveSetting("IslandAcrylic", Renderer.IslandAcrylic ? 1 : 0);
-                    Program.SaveSetting("IslandLiquidGlass", Renderer.IslandLiquidGlass ? 1 : 0);
+                    Program.SaveSetting("IslandLiquidGlass", 0);   // 旧版液态玻璃下线：旧键只保留清理
                     Program.SaveSetting("IslandPluginBackground", Renderer.IslandPluginBackground ? 1 : 0);
                     Program.SaveSetting("IslandMaterialIndex", Renderer.IslandMaterialIndex);
                     Program.SaveSetting("ThemeMode", Renderer.ThemeMode);
@@ -760,7 +760,7 @@ namespace NotchPeninsula
 
                 Render();
             }
-            else if (_selectedTab == 5 && (Renderer.IslandLiquidGlass || Renderer.IslandLiquidRust) && _hoveredGlassReset)
+            else if (_selectedTab == 5 && Renderer.IslandLiquidRust && _hoveredGlassReset)
             {
                 ResetGlassDefaults();
                 _hoveredGlassReset = false;   // 一次性动作：留着会连点两下又按一遍

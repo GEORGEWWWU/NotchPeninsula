@@ -1805,7 +1805,7 @@ namespace NotchPeninsula
             }
             DrawMultiCard(SIZE_CARD_Y, ["全局折叠态高度", "底部圆角", "消息通知弹出高度", "视觉比例"], [3, 7, 5, 6]);
 
-            if (Renderer.IslandLiquidGlass || Renderer.IslandLiquidRust)
+            if (Renderer.IslandLiquidRust)
             {
                 float gY = TITLE_BAR_HEIGHT + GLASS_CARD_Y + page;
                 var gRect = new SKRect(RightColumnLeft, gY, WIDTH - CONTENT_RM, gY + GlassCardH);

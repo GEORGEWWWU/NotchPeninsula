@@ -711,7 +711,7 @@ namespace NotchPeninsula
                     _theme = Renderer.ThemeMode;
                     Program.SaveSetting("ThemeMode", Renderer.ThemeMode);
                     Program.SaveSetting("IslandAcrylic", Renderer.IslandAcrylic ? 1 : 0);
-                    Program.SaveSetting("IslandLiquidGlass", Renderer.IslandLiquidGlass ? 1 : 0);
+                    Program.SaveSetting("IslandLiquidGlass", 0);   // 旧版液态玻璃下线：旧键只保留清理
                     Program.SaveSetting("IslandPluginBackground", Renderer.IslandPluginBackground ? 1 : 0);
                     Program.SaveSetting("IslandMaterialIndex", Renderer.IslandMaterialIndex);
                     break;

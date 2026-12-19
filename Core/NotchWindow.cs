@@ -631,7 +631,6 @@ namespace NotchPeninsula
                 Renderer.AcrylicBackdrop = null;
                 _acrylicOwned?.Dispose();
                 GlassMaterial.BackdropReady = false;
-                if (_legacyCaptureGlass) LiquidGlass.Invalidate();
             }
         }
 
@@ -2302,6 +2301,9 @@ namespace NotchPeninsula
                 // 滑出场景例外：整块岛已经在屏幕上方，没有需要擦掉的残影。
                 if (!allowWhenSlidOut && !_invisibleFrameUploaded) return;
                 _islandWindowHidden = true;
+                // 隐藏期间不会再上传也不需要帧比对：放掉整幅基线缓冲（3~5MB），恢复时自然重传一帧
+                _uploadBaseline = null;
+                _uploadBaseW = _uploadBaseH = 0;
                 Win32.ShowWindowAsync(_hwnd, Win32.SW_HIDE);
                 Debug("[窗口] 岛体完全不可见 → 隐藏窗口（退出 DWM 合成）");
             }

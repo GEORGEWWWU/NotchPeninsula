@@ -291,11 +291,10 @@ namespace NotchPeninsula
         }
 
         public static bool IslandAcrylic => IslandMaterialIndex == 1;
-        public static bool IslandLiquidGlass => false;   // 旧版液态玻璃已下线（材质 2 在 setter 里会被折算成 4）
         public static bool IslandPluginBackground => IslandMaterialIndex == 3;
         public static bool IslandLiquidRust => IslandMaterialIndex == 4;
-        // 玻璃系材质：旧 6 档玻璃与 Rust 移植共用同一套背板抓屏、隐身、主题自动跟随与设置页准入。
-        public static bool IslandGlassFamily => IslandLiquidGlass || IslandLiquidRust;
+        // 液态玻璃（仅 D3D12 重制版）的背板抓屏、隐身、主题自动跟随与设置页准入。
+        public static bool IslandGlassFamily => IslandLiquidRust;
 
         // 每帧发布给插件的岛体几何（引用赋值天然原子；插件只读快照）。
         private static Plugins.IslandGeometry? _publishedIslandGeometry;
@@ -377,14 +376,28 @@ namespace NotchPeninsula
 
             try
             {
-                var info = new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-                var bmp = new SKBitmap(info);
-                if (!image.ReadPixels(info, bmp.GetPixels(), bmp.RowBytes, 0, 0)) { bmp.Dispose(); return; }
+                // 复用同一张位图（尺寸不变就不重新分配整幅 1.7MB+ 的内存）
+                bool resized = _panelSnapBitmap == null || _panelSnapBitmap.Width != image.Width
+                               || _panelSnapBitmap.Height != image.Height;
+                var bmp = resized
+                    ? new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Premul))
+                    : _panelSnapBitmap!;
+                if (!image.ReadPixels(bmp.Info, bmp.GetPixels(), bmp.RowBytes, 0, 0))
+                {
+                    if (resized) bmp.Dispose();
+                    return;
+                }
+                bmp.NotifyPixelsChanged();
+                if (resized)
+                {
+                    // 读成功才换掉旧位图（先放旧 image 再放旧位图，避免读到已释放像素）
+                    PanelToneBackdrop?.Dispose();
+                    _panelSnapBitmap?.Dispose();
+                    _panelSnapBitmap = bmp;
+                }
 
-                // SKImage.FromBitmap 会继续引用这块像素 → 位图必须一起存着，替换时先放 image 再放位图。
+                // 旧 wrapper 先放掉再按同一像素重建引用（位图本体不释放）
                 PanelToneBackdrop?.Dispose();
-                _panelSnapBitmap?.Dispose();
-                _panelSnapBitmap = bmp;
                 PanelToneBackdrop = SKImage.FromBitmap(bmp);
                 _panelSnapSrc = _backdropMapSrc;
                 _panelSnapCanvasLeft = _backdropMapCanvasLeft;
@@ -670,7 +683,6 @@ namespace NotchPeninsula
                 bool rhythm = MediaRhythmEnabled;
                 int material = immersive || rhythm ? 1 : _materialIndex;
                 bool skipBackground = material == 3;
-                bool glass = material == 2;
                 bool rust = material == 4;
                 bool acrylic = material == 1;
                 int coverGeneration = media.CoverGeneration;
@@ -686,7 +698,7 @@ namespace NotchPeninsula
                 if (coverAlpha == 0 && (!immersive || media.ImmersiveArtwork == null || ImmersiveCoverOpacity == 0))
                     ClearImmersiveArtwork();
                 bool rhythmUnderTint = acrylic && coverAlpha == 0;
-                var backdrop = acrylic || glass || rust ? AcrylicBackdrop : null;
+                var backdrop = acrylic || rust ? AcrylicBackdrop : null;
                 var source = AcrylicBackdropSrc;
                 var destination = new SKRect(islandLeft, 0f, islandRight, currentHeight);
                 // 映射覆盖区扩展为「岛体 ∪ 气泡包围盒 ∪ 实况窗面板」（画布坐标）：
@@ -742,27 +754,22 @@ namespace NotchPeninsula
                         canvas.ClipPath(_bgPath, SKClipOperation.Intersect, true);
                         var expanded = new SKRect(islandLeft - flare, 0f, islandRight + flare, currentHeight);
                         SKBitmap? refracted = null;
-                        if (glass || rust)
+                        if (rust)
                         {
                             try
                             {
                                 float topRadius = flare > 0f ? 0f : Math.Max(1f, rTopY);
                                 float bottomRadius = Math.Max(1f, rBottom);
-                                refracted = rust
-                                    ? LiquidRustRenderer.Compose(backdrop, GlassMaterial.BackdropVersion, acrylicSource, expanded.Width, currentHeight,
-                                        topRadius, bottomRadius, flare)
-                                    : LiquidGlass.Compose(backdrop, GlassMaterial.BackdropVersion, acrylicSource,
-                                        expanded.Width, currentHeight, topRadius, bottomRadius, flare,
-                                        rTopY, flare > 0.25f && styleProgress < 0.02f);
+                                refracted = LiquidRustRenderer.Compose(backdrop, GlassMaterial.BackdropVersion, acrylicSource, expanded.Width, currentHeight,
+                                    topRadius, bottomRadius, flare);
                             }
                             catch (Exception ex)
                             {
-                                LiquidGlass.Invalidate();
                                 long now = Environment.TickCount64;
                                 if (now - _lastGlassErrorMs >= 5000)
                                 {
                                     _lastGlassErrorMs = now;
-                                    Logger.Error(rust ? "[液态玻璃] 折射合成失败，使用原始背板" : "[旧版液态玻璃] 折射合成失败，使用原始背板", ex);
+                                    Logger.Error("[液态玻璃] 折射合成失败，使用原始背板", ex);
                                 }
                             }
                         }
@@ -801,21 +808,20 @@ namespace NotchPeninsula
                         DrawMediaRhythm(canvas, cover, media.IsPlaying, bars, rhythmOpacity, rhythmFade);
 
                     BeginToneGrid(canvas, backdrop, destination, source, material);
-                    if ((glass || rust) && ThemeMode == 2)
+                    if (rust && ThemeMode == 2)
                     {
-                        bool rustTone = rust && LiquidRustRenderer.HasLuminance;
-                        bool hasGlassTone = glassDrawn && (rust ? rustTone : LiquidGlass.HasLuminance);
-                        UpdateGlassTextTone(hasGlassTone ? (rust ? LiquidRustRenderer.GlassLuminance : LiquidGlass.GlassLuminance)
+                        bool hasGlassTone = glassDrawn && LiquidRustRenderer.HasLuminance;
+                        UpdateGlassTextTone(hasGlassTone ? LiquidRustRenderer.GlassLuminance
                             : (int)MathF.Round(ToneGridAverage * 255f), hasGlassTone || (backdrop != null && PluginToneReady));
                     }
-                    if ((glass || rust) && !glassDrawn)
+                    if (rust && !glassDrawn)
                         GlassMaterial.DrawCoating(canvas, _bgPath, _paletteIsLight, 1f, GlassMaterial.BackdropReady,
                             interactiveIsland: FullHideAlpha >= 0.99f
                                 && (!PassthroughModeEnabled || NotchWindow._isPassthroughAwake));
-                    else if ((glass || rust) && ThemeMode != 2)
+                    else if (rust && ThemeMode != 2)
                         GlassMaterial.DrawManualThemeTint(canvas, _bgPath, _paletteIsLight);
-                    // Rust 玻璃已画时不能掉进 !glass 的实体底分支——否则白色 _bgPaint 会整块盖掉玻璃。
-                    else if (!glass && !rust)
+                    // Rust 玻璃已画时不能掉进 !rust 的实体底分支——否则白色 _bgPaint 会整块盖掉玻璃。
+                    else if (!rust)
                     {
                         // DWM 背板与前景 HWND 分开合成。零色调时给前景保留最小的命中 alpha。
                         bool needsAcrylicHitArea = acrylic && NativeAcrylic.IsSupported && _bgPaint.Color.Alpha == 0
