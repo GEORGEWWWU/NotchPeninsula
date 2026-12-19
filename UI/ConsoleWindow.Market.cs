@@ -617,6 +617,7 @@ namespace NotchPeninsula
                 finally
                 {
                     _marketDaozaiFetching = false;
+                    InvalidateMarketUpdateCount();   // 岛仔列表换了一批：可更新计数作废重算（与 EnsureMarketData 对齐）
                     PostAsyncRerender();
                 }
             });
@@ -1528,6 +1529,15 @@ namespace NotchPeninsula
 
         private bool IsUpdatable(MarketPlugin mp)
         {
+            // 岛仔兼容插件：按 JS 兼容层的本地条目判断（启用中 + 本地版本可解析 + 市场版本更高）。
+            if (mp.IsDaozai)
+            {
+                var dz = MatchLocalDaozai(mp);
+                if (dz == null || !dz.Enabled) return false;
+                if (dz.Package.Version.Length == 0) return false;
+                if (IsNpsTooOld(mp, out _)) return false;
+                return CompareVersions(mp.Version, dz.Package.Version) > 0;
+            }
             var local = MatchLocalPlugin(mp);
             if (local == null || PluginManager.Instance.IsDisabled(local)) return false;
             if (local.Version.Length == 0) return false;

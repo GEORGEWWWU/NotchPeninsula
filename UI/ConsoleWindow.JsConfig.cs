@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
 using NotchPeninsula.JsCompat;
@@ -129,6 +129,9 @@ namespace NotchPeninsula
             => new(JsRight - JS_BTN_INSET - 92f, ContentBottom - 52f,
                    JsRight - JS_BTN_INSET, ContentBottom - 52f + 32f);
 
+        // 内容区底边收在固定「保存」按钮上方：滚动的字段不再钻到按钮下面被挡住（长配置页最后一行尤其明显）。
+        private float JsConfigContentBottom => ContentBottom - 60f;
+
         /// <summary>内容可滚动的最大偏移（0 = 不需要滚）。</summary>
         private float JsConfigMaxScroll()
         {
@@ -151,7 +154,7 @@ namespace NotchPeninsula
 
             _jsConfigScroll = saved;
 
-            return Math.Max(0f, bottom + 78f - ContentBottom);
+            return Math.Max(0f, bottom + 14f - JsConfigContentBottom);
         }
 
         /// <summary>行内展开区的高度：列表视图 = 条目行 + 新增按钮；条目视图 = 字段行 + 按钮。</summary>
@@ -178,6 +181,7 @@ namespace NotchPeninsula
         // 列宽不是固定值：按这一页最长的 label 现算（见 JsLabelColumnWidth），
         // 否则「常驻日子（最近的那一天，或填写名称）」这种会被截成「常驻日子（最近…」。
         private const float JS_FIELD_LABEL_W = 112f;      // 最小列宽
+        private const float JS_LABEL_INLINE_MAX = 300f;    // 标签超过这个宽度就改成「标签在上、控件在下」两行
         private const float JSCFG_ITEM_H = 42f;
         private const float WEEKDAY_W = 26f;
         private const float WEEKDAY_GAP = 5f;
@@ -243,6 +247,18 @@ namespace NotchPeninsula
         private static bool JsIsMultiline(IslandSettingDef def)
             => def.Multiline || def.Type.Equals("textarea", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>长标签（比如插件作者写的一整句说明）不能挤在左列里：改成上下排，标签占一整行。</summary>
+        private bool JsLabelStacked(IslandSettingDef def)
+        {
+            if (JsIsMultiline(def)) return true;
+            string label = def.Label.Length > 0 ? def.Label : def.Key;
+            float oldSize = _uiTextPaint.TextSize;
+            _uiTextPaint.TextSize = 13f;
+            float w = _uiTextPaint.MeasureText(label);
+            _uiTextPaint.TextSize = oldSize;
+            return w > JS_LABEL_INLINE_MAX;
+        }
+
         /// <summary>字段当前文本。条目表单里同名字段读条目的值，别把外层字段的值串进来。</summary>
         private string JsFieldText(IslandSettingDef def)
         {
@@ -267,6 +283,7 @@ namespace NotchPeninsula
                 foreach (char c in JsFieldText(def)) if (c == '\n') lines++;
                 return JS_MULTI_HEAD + Math.Clamp(lines, 2, 6) * JS_LINE_H + 12f;
             }
+            if (JsLabelStacked(def)) return JS_MULTI_HEAD + 28f + 12f;
             return def.Type.Equals("icon", StringComparison.OrdinalIgnoreCase) ? 56f : 44f;
         }
 
@@ -301,7 +318,7 @@ namespace NotchPeninsula
             foreach (var f in fields)
             {
                 string label = f.Label.Length > 0 ? f.Label : f.Key;
-                wanted = Math.Max(wanted, _uiTextPaint.MeasureText(label));
+                if (!JsLabelStacked(f)) wanted = Math.Max(wanted, _uiTextPaint.MeasureText(label));
                 widestControl = Math.Max(widestControl, JsMinControlWidth(f));
             }
 
@@ -314,8 +331,10 @@ namespace NotchPeninsula
         /// <summary>字段右侧控件的矩形。渲染和点击都走这里，绝不让两边各算一遍。</summary>
         private SKRect JsFieldControlRect(SKRect card, IslandSettingDef def, float labelW = JS_FIELD_LABEL_W)
         {
-            float left = card.Left + 16f + labelW;
+            bool stackedLabel = JsLabelStacked(def) && !JsIsMultiline(def);
+            float left = card.Left + 16f + (stackedLabel ? 0f : labelW);
             float right = card.Right - 16f;
+            float midY = stackedLabel ? card.Top + JS_MULTI_HEAD + 14f : card.MidY;
             string t = def.Type.ToLowerInvariant();
 
             // 多行文本跟岛仔一样：标签占上面一行，输入框铺满整个行宽
@@ -323,28 +342,28 @@ namespace NotchPeninsula
                 return new SKRect(card.Left + 16f, card.Top + JS_MULTI_HEAD, card.Right - 16f, card.Bottom - 12f);
 
             if (def.IsSwitch)
-                return new SKRect(card.Right - 16f - 44f, card.MidY - 11f, card.Right - 16f, card.MidY + 11f);
+                return new SKRect(card.Right - 16f - 44f, midY - 11f, card.Right - 16f, midY + 11f);
 
             if (t == "color")
-                return new SKRect(left, card.MidY - 13f, left + (JsSwatches.Length * (SWATCH_D + SWATCH_GAP) - SWATCH_GAP + 4f), card.MidY + 13f);
+                return new SKRect(left, midY - 13f, left + (JsSwatches.Length * (SWATCH_D + SWATCH_GAP) - SWATCH_GAP + 4f), midY + 13f);
 
             if (t == "weekdays")
-                return new SKRect(left, card.MidY - 13f, left + (7 * (WEEKDAY_W + WEEKDAY_GAP) - WEEKDAY_GAP), card.MidY + 13f);
+                return new SKRect(left, midY - 13f, left + (7 * (WEEKDAY_W + WEEKDAY_GAP) - WEEKDAY_GAP), midY + 13f);
 
             // 选项摊开成胶囊行：宽度按最长的那几个选项量出来
             if (t == "choice" && JsChoiceSegmented(def))
             {
                 float segW = 0f;
                 foreach (var (label, _) in def.Choices) segW += JsPillWidth(label) + JS_PILL_GAP;
-                return new SKRect(left, card.MidY - 13f, left + Math.Max(60f, segW - JS_PILL_GAP), card.MidY + 13f);
+                return new SKRect(left, midY - 13f, left + Math.Max(60f, segW - JS_PILL_GAP), midY + 13f);
             }
 
             if (t == "icon")
-                return new SKRect(left, card.Top + 6f, left + (ICON_COLS * ICON_CELL_W), card.Top + Math.Max(28f, card.Height - 6f));
+                return new SKRect(left, (stackedLabel ? card.Top + JS_MULTI_HEAD - 2f : card.Top + 6f), left + (ICON_COLS * ICON_CELL_W), card.Top + Math.Max(28f, card.Height - 6f));
 
             // 输入类控件：从标签列右侧开始，最多铺到 480（比原来的 300 宽，长值不至于一进来就被省略）
             float w = Math.Min(Math.Max(120f, right - left), 480f);
-            return new SKRect(left, card.MidY - 14f, left + w, card.MidY + 14f);
+            return new SKRect(left, midY - 14f, left + w, midY + 14f);
         }
 
         /// <summary>字段卡片布局：渲染 / 点击 / 布局三处共用。</summary>
@@ -400,6 +419,10 @@ namespace NotchPeninsula
             string label = def.Label.Length > 0 ? def.Label : def.Key;
             if (JsIsMultiline(def))
                 canvas.DrawText(label, card.Left + 16f, card.Top + 21f, _uiTextPaint);   // 多行项：标签单独占一行
+            else if (JsLabelStacked(def))
+                // 超长标签：单独占一整行（按卡片宽度截断），控件排到下一行，不再挤到控件上面
+                canvas.DrawText(TruncateText(label, _uiTextPaint, card.Width - 32f),
+                    card.Left + 16f, card.Top + 21f, _uiTextPaint);
             else
                 // 列宽已经按最长标签算过，正常不会截；只有极端长的一句才留个省略号兜底
                 canvas.DrawText(TruncateText(label, _uiTextPaint, _jsFieldLabelW - 6f),
@@ -445,7 +468,7 @@ namespace NotchPeninsula
                 if (JsHasSourceSection)
                 {
                     canvas.Save();
-                    canvas.ClipRect(new SKRect(CONTENT_L, JsConfigRowsTop - 8f, WIDTH - CONTENT_RM, ContentBottom));
+                    canvas.ClipRect(new SKRect(CONTENT_L, JsConfigRowsTop - 8f, WIDTH - CONTENT_RM, JsConfigContentBottom));
                     RenderJsSourceSection(canvas);
                     canvas.Restore();
                 }
@@ -455,12 +478,12 @@ namespace NotchPeninsula
 
             // 内容跟着滚：裁到内容区，滚上去的卡片不会压到标题栏上
             canvas.Save();
-            canvas.ClipRect(new SKRect(CONTENT_L, JsConfigRowsTop - 8f, WIDTH - CONTENT_RM, ContentBottom));
+            canvas.ClipRect(new SKRect(CONTENT_L, JsConfigRowsTop - 8f, WIDTH - CONTENT_RM, JsConfigContentBottom));
 
             for (int i = 0; i < fields.Count; i++)
             {
                 var (def, card, value) = fields[i];
-                if (card.Top > ContentBottom) break;
+                if (card.Top > JsConfigContentBottom) break;
                 DrawJsFieldRow(canvas, def, card, value, i);
 
                 // list 字段正在展开：紧跟着它画条目列表 / 条目表单
@@ -479,7 +502,7 @@ namespace NotchPeninsula
             if (JsHasSourceSection)
             {
                 canvas.Save();
-                canvas.ClipRect(new SKRect(CONTENT_L, JsConfigRowsTop - 8f, WIDTH - CONTENT_RM, ContentBottom));
+                canvas.ClipRect(new SKRect(CONTENT_L, JsConfigRowsTop - 8f, WIDTH - CONTENT_RM, JsConfigContentBottom));
                 RenderJsSourceSection(canvas);
                 canvas.Restore();
             }
@@ -689,7 +712,7 @@ namespace NotchPeninsula
         /// <summary>内容超出时右侧画一条细滚动条：否则用户根本不知道还能往下滚。</summary>
         private void DrawJsScrollBar(SKCanvas canvas)
         {
-            float viewH = ContentBottom - JsConfigRowsTop;
+            float viewH = JsConfigContentBottom - JsConfigRowsTop;
             if (viewH <= 0f) return;
 
             float maxScroll = JsConfigMaxScroll();
@@ -740,7 +763,12 @@ namespace NotchPeninsula
             if (def.Type.Equals("list", StringComparison.OrdinalIgnoreCase) && !focused)
             {
                 int count = CountListItems(text);
-                string noun = def.Label.Length > 0 ? def.Label : "";
+                // 列表按钮只取冒号前的短名（如「月排班表：日期 | 排班 | …」→「月排班表」），
+                // 不能把整句标签塞进按钮 —— 那会变成一条横向溢出的长条把控件撑爆。
+                string fullLabel = def.Label.Length > 0 ? def.Label : def.Key;
+                int colon = fullLabel.IndexOfAny(['：', ':']);
+                string noun = (colon > 0 ? fullLabel[..colon] : fullLabel).Trim();
+                if (noun.Length > 12) noun = noun[..12] + "…";
                 bool open = string.Equals(_jsListKey, def.Key, StringComparison.Ordinal);
 
                 // 展开时按钮变成「收起」：同一个位置点第二下就收回去，不用去找别的地方
