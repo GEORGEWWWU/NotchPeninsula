@@ -13,6 +13,7 @@ namespace NotchPeninsula
         // 阶段：0 = 无；1 = 品牌分镜；2 = 新手引导。
         private int _introStage;
         private long _introStartTicks;          // 本阶段开始的单调时钟（Environment.TickCount64）
+        private long _introStartTs;             // 品牌分镜开始的 Stopwatch 时间戳（亚毫秒级推进动画进度）
         private bool _introWithOnboarding;      // 分镜播完后是否接力进入新手引导
         private OnboardingWindow? _onboarding;  // 内嵌形态的引导（阶段 2 使用）
         private SKImage? _introLogo;            // 分镜用的 logo（懒建一次，随窗口释放）
@@ -43,7 +44,8 @@ namespace NotchPeninsula
 
             float t = BrandIntro.Seconds <= 0
                 ? 1f
-                : (float)Math.Clamp((now - _introStartTicks) / (BrandIntro.Seconds * 1000.0), 0, 1);
+                : (float)Math.Clamp((Stopwatch.GetTimestamp() - _introStartTs)
+                                    / (BrandIntro.Seconds * Stopwatch.Frequency), 0, 1);
             _introTraceRows.Add((t, gap, (int)Math.Round(drawMs), (int)Math.Round(submitMs)));
         }
 
@@ -86,8 +88,8 @@ namespace NotchPeninsula
             _introTraceRows.Clear();
         }
 
-        // 分镜不做节流：只要当前档位要播（效果为主 15s / 默认 8s），
-        // 每次打开设置界面都完整播一遍；性能为主不播。用户随时可点击或按 ESC 跳过。
+        // 只要当前档位要播（完整 6s / 默认 3.5s），每次打开设置界面都播一遍；
+        // 性能档不播开场，其余动画照常。用户随时可点击或按 ESC 跳过。
 
         /// <summary>当前是否有覆盖层在显示（分镜 / 引导）。</summary>
         private bool IntroOverlayActive => _introStage != 0;
@@ -98,7 +100,7 @@ namespace NotchPeninsula
         /// </summary>
         private bool IntroCoversFullWindow => _introStage == 1;
 
-        /// <summary>分镜期把供帧节拍从 66fps 降到 30fps：像素量没变，CPU 占用将近砍半。</summary>
+        /// <summary>分镜期的供帧节拍走 60Hz 专用排程（与 ANIM_TICK_MS 的 15ms 悬停节拍分开）。</summary>
         private volatile bool _introTickSlow;
 
         /// <summary>引导进行中：此时点击 / 键盘归引导，设置界面一律不响应。</summary>
@@ -134,15 +136,16 @@ namespace NotchPeninsula
             {
                 _introStage = 1;
                 _introStartTicks = Environment.TickCount64;
+                _introStartTs = Stopwatch.GetTimestamp();
                 _introTickSlow = true;
                 _introTracePrevMs = 0;
                 _introTraceRows.Clear();
                 EnsureIntroLogo();
-                Logger.Info($"[品牌分镜] 设置窗口内开始播放（{BrandIntro.Seconds:0.#}s，档位 {AnimationProfile.Level}，logo={(_introLogo != null ? "有" : "缺")}）");
+                Logger.Info($"[品牌分镜] 设置窗口内开始播放（{BrandIntro.Seconds:0.#}s，档位 {AnimationProfile.IntroLevel}，logo={(_introLogo != null ? "有" : "缺")}）");
             }
             else
             {
-                Logger.Info($"[品牌分镜] 本次未播（档位 {AnimationProfile.Level}，available={BrandIntro.Available}）");
+                Logger.Info($"[品牌分镜] 本次未播（档位 {AnimationProfile.IntroLevel}，available={BrandIntro.Available}）");
                 BeginOnboardingStage();
             }
 
@@ -232,7 +235,7 @@ namespace NotchPeninsula
             if (_introStage == 1)
             {
                 double secs = BrandIntro.Seconds;
-                if (secs <= 0 || Environment.TickCount64 - _introStartTicks >= secs * 1000.0)
+                if (secs <= 0 || Stopwatch.GetTimestamp() - _introStartTs >= secs * Stopwatch.Frequency)
                 {
                     if (_introWithOnboarding) BeginOnboardingStage();
                     else EndIntroOverlay();
@@ -273,7 +276,8 @@ namespace NotchPeninsula
             {
                 float t = BrandIntro.Seconds <= 0
                     ? 1f
-                    : (float)Math.Clamp((Environment.TickCount64 - _introStartTicks) / (BrandIntro.Seconds * 1000.0), 0, 1);
+                    : (float)Math.Clamp((Stopwatch.GetTimestamp() - _introStartTs)
+                                        / (BrandIntro.Seconds * Stopwatch.Frequency), 0, 1);
 
                 // 收尾放大段走离屏 + 整张缩放：缩放矩阵下逐字绘制会让每个字形重新采样，
                 // 一帧 40ms，放大那 0.7 秒看起来就是卡住。位图缩放几毫秒就够。

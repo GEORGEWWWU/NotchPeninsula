@@ -48,8 +48,8 @@ namespace NotchPeninsula
                     foreach (var cat in SystemAwareness.BuiltinCategories)
                         SystemAwareness.SetCategoryEnabledSilent(cat.Key,
                             (int)key.GetValue("AwarenessBuiltin_" + cat.Key, 1) != 0);
-                    // 动画档位：缺省 1（默认档），老版本升级上来动画观感不变。
-                    AnimationProfile.Level = (int)key.GetValue(AnimationProfile.SettingKey, AnimationProfile.Default);
+                    // 设置页开场动画：0 完整 / 1 默认 / 2 性能（只控制开场分镜，不影响其它动画）。
+                    AnimationProfile.IntroLevel = (int)key.GetValue(AnimationProfile.SettingKey, AnimationProfile.Default);
                     // 提权自启偏好（仅管理员运行时生效）：普通运行忽略此值，维持 HKCU\Run。
                     AdminHelper.ElevatedAutoStartRequested = (int)key.GetValue("ElevatedAutoStart", 0) != 0;
                     // 自启对账（后台做）：补建丢失的提权任务 / 清掉多余的 Run 项。
@@ -216,22 +216,41 @@ namespace NotchPeninsula
                     Renderer.MediaRhythmColor = (Renderer.MediaRhythmColorMode)(int)key.GetValue(Renderer.MediaRhythmColorKey, 0);
                     Renderer.LoadMediaPersonalizeSettings(key);
                     int savedMaterial = (int)key.GetValue("IslandMaterialIndex", -1);
+                    // 旧版液态玻璃（2）与旧命名的「液态玻璃重制版」（4）统一为新版液态玻璃（4）：
+                    // 启动时直接把注册表改写成统一后的结果，之后所有材质判断只认 4。
+                    bool unifiedToNewGlass = savedMaterial == 2 || savedMaterial == 4 || (savedMaterial < 0 && glass);
+                    if (unifiedToNewGlass)
+                    {
+                        SaveSetting("IslandMaterialIndex", 4);
+                        SaveSetting("IslandLiquidGlass", 0);
+                        SaveSetting("IslandLiquidGlass2", 0);
+                        SaveSetting("IslandAcrylic", 0);
+                        SaveSetting("IslandPluginBackground", 0);
+                        SaveSetting("ThemeMode", 2);
+                        savedMaterial = 4;
+                    }
                     Renderer.IslandMaterialIndex = savedMaterial >= 0 && savedMaterial <= 4
                         ? savedMaterial
-                        : pluginBackground ? 3 : glass ? 2 : acrylic ? 1 : 0;
+                        : pluginBackground ? 3 : glass ? 4 : acrylic ? 1 : 0;
                     // 液态玻璃下主题固定「自动」（见 Renderer.ThemeMode / IslandMaterialIndex）：
                     // 注册表里的旧值顺手改写，下次启动读到的就是钳制后的结果。
                     if (Renderer.IslandGlassFamily) SaveSetting("ThemeMode", 2);
-                    if (legacyGlass)
-                    {
-                        SaveSetting("IslandLiquidGlass", pluginBackground ? 0 : 1);
-                        SaveSetting("IslandLiquidGlass2", 0);
-                    }
 
                     for (int i = 0; i < GlassMaterial.Keys.Length; i++)
                         GlassMaterial.SetLevel(i, (int)key.GetValue(GlassMaterial.Keys[i], GlassMaterial.DefaultLevel(i)));
+                    // 新版液态玻璃的默认参数改过一次（折射偏低/深度最低/…/抓屏刷新 0ms）：
+                    // 旧默认值（全是「标准」）落过盘的，按修订号一次性迁到新默认；之后用户自己调的值照常保留。
+                    const int LiquidRustDefaultsRev = 1;
+                    bool resetGlassDefaults = (int)key.GetValue("LiquidRustDefaultsRev", 0) < LiquidRustDefaultsRev;
                     for (int i = 0; i < LiquidRustMaterial.Keys.Length; i++)
-                        LiquidRustMaterial.SetLevel(i, (int)key.GetValue(LiquidRustMaterial.Keys[i], LiquidRustMaterial.DefaultLevel(i)));
+                    {
+                        int level = resetGlassDefaults
+                            ? LiquidRustMaterial.DefaultLevel(i)
+                            : (int)key.GetValue(LiquidRustMaterial.Keys[i], LiquidRustMaterial.DefaultLevel(i));
+                        LiquidRustMaterial.SetLevel(i, level);
+                        if (resetGlassDefaults) SaveSetting(LiquidRustMaterial.Keys[i], LiquidRustMaterial.GetLevel(i));
+                    }
+                    if (resetGlassDefaults) SaveSetting("LiquidRustDefaultsRev", LiquidRustDefaultsRev);
 
                     // 本来就开着的，沿用注册表里的勾选状态。
                     // 不勾的话升级后媒体会整个消失。
@@ -376,6 +395,7 @@ namespace NotchPeninsula
 
             TaskScheduler.UnobservedTaskException += (_, e) =>
             {
+                e.SetObserved();   // 已记录在案，别让 finalizer 再抛一次
                 Logger.Error("[崩溃] 未观察的 Task 异常", e.Exception);
                 Logger.Flush(500);
                 Diagnostics.WriteCrash("未观察的 Task 异常", e.Exception, terminating: false);

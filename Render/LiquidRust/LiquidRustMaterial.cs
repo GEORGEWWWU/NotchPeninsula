@@ -1,10 +1,10 @@
 namespace NotchPeninsula;
 
 /// <summary>
-/// 液态玻璃重制版的专属参数组，直接对应 liquid-rust 的 Material::clear() 旋钮
+/// 液态玻璃的专属参数组，直接对应 liquid-rust 的 Material::clear() 旋钮
 /// （Apple 套件的 Clear Glass：锁屏/控制中心那款，亮暗两面同色调、无白化自适应）。
-/// 与旧的 6 档液态玻璃完全分开存放，互不覆盖。
-/// 第 2 档 = Material::clear() 的原始值；其余档按同一比例分布。
+/// 旧的 6 档液态玻璃已下线，这里是设置页唯一在用的玻璃参数组。
+/// 默认值（按截图定稿）：折射偏低、深度最低、色散偏低、模糊偏低、铺展/高光/边缘光/描边标准、抓屏刷新 0ms。
 /// </summary>
 internal static class LiquidRustMaterial
 {
@@ -23,10 +23,11 @@ internal static class LiquidRustMaterial
 
     internal static readonly string[] Labels = ["折射", "深度", "色散", "模糊", "铺展", "高光", "边缘光", "描边", "抓屏刷新"];
     internal static readonly string[] Levels = ["最低", "偏低", "标准", "偏高", "最高"];
-    private static readonly int[] DefaultLevels = [2, 2, 2, 2, 2, 2, 2, 2, 2];
+    //                            折射  深度  色散  模糊  铺展  高光  边缘光  描边  抓屏刷新
+    private static readonly int[] DefaultLevels = [1, 0, 1, 1, 2, 2, 2, 2, 4];
     private static readonly int[] Settings = (int[])DefaultLevels.Clone();
 
-    internal static int DefaultLevel(int index) => index == CaptureHz ? LiquidGlass.GetLevel(LiquidGlass.P_CaptureHz) : DefaultLevels[index];
+    internal static int DefaultLevel(int index) => DefaultLevels[index];
     internal static int MaxLevel => Levels.Length - 1;
     internal static int GetLevel(int index) => index == CaptureHz
         ? LiquidGlass.GetLevel(LiquidGlass.P_CaptureHz)

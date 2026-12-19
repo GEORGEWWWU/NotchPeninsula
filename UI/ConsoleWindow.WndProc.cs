@@ -259,6 +259,7 @@ namespace NotchPeninsula
             int newHoveredMarketInstall = -1;
             int newHoveredMarketUninstall = -1;
             int newHoveredMarketDetail = -1;
+            int newHoveredMarketSource = -1;
             int newHoveredMarketCategoryIndex = -1;
             bool newHoveredDialogClose = false;
             int newHoveredDialogButton = -1;
@@ -296,8 +297,7 @@ namespace NotchPeninsula
                     newToastToggleHovered = true;
 
                 // 系统感知通知开关（通知卡下方附加卡）
-                if (!Renderer.SilentActive
-                    && x >= WIDTH - 80 && x <= WIDTH - 30
+                if (x >= WIDTH - 80 && x <= WIDTH - 30
                     && y >= TITLE_BAR_HEIGHT + AWARENESS_CARD_Y + ROW_ANCHOR_Y - TOGGLE_TRACK_H / 2f
                     && y <= TITLE_BAR_HEIGHT + AWARENESS_CARD_Y + ROW_ANCHOR_Y + TOGGLE_TRACK_H / 2f)
                     newAwarenessToggleHovered = true;
@@ -651,8 +651,11 @@ namespace NotchPeninsula
                         && x >= CONTENT_TEXT_X && x <= WIDTH - CONTENT_TEXT_RM
                         && y >= MarketUpdateBarTop && y <= MarketUpdateBarTop + MarketUpdateBarH;
 
-                    newHoveredMarketSortBox = x >= MarketSortX && x <= MarketSortX + MarketSortW
+                newHoveredMarketSortBox = x >= MarketSortX && x <= MarketSortX + MarketSortW
                         && y >= MarketStatusRowY && y <= MarketStatusRowY + MarketControlH;
+
+                    newHoveredMarketSource = MarketSourceRect(0).Contains(x, y) ? 0
+                        : MarketSourceRect(1).Contains(x, y) ? 1 : -1;
 
                     newHoveredMarketChk = x >= MarketChkX - 4f
                         && x <= MarketChkLabelX + 64f
@@ -757,7 +760,8 @@ namespace NotchPeninsula
                             float installX = uninstallX - 6f - MarketBtnW;
                             if (x >= installX && x <= installX + MarketBtnW && !busy)
                                 newHoveredMarketInstall = idx;
-                            else if (x >= uninstallX && x <= uninstallX + MarketBtnW && !busy && MatchLocalPlugin(mp) != null)
+                            else if (x >= uninstallX && x <= uninstallX + MarketBtnW && !busy
+                                     && (mp.IsDaozai ? MatchLocalDaozai(mp) != null : MatchLocalPlugin(mp) != null))
                                 newHoveredMarketUninstall = idx;
                             else if (x >= detailX && x <= detailX + MarketBtnW)
                                 newHoveredMarketDetail = idx;
@@ -982,6 +986,7 @@ namespace NotchPeninsula
                 newHoveredMarketInstall != _hoveredMarketInstall ||
                 newHoveredMarketUninstall != _hoveredMarketUninstall ||
                 newHoveredMarketDetail != _hoveredMarketDetail ||
+                newHoveredMarketSource != _hoveredMarketSource ||
                 newHoveredDialogClose != _hoveredDialogClose ||
                 newHoveredDialogButton != _hoveredDialogButton ||
                 newLoadFailedLinkHovered != _loadFailedLinkHovered ||
@@ -1087,6 +1092,7 @@ namespace NotchPeninsula
                 _hoveredMarketInstall = newHoveredMarketInstall;
                 _hoveredMarketUninstall = newHoveredMarketUninstall;
                 _hoveredMarketDetail = newHoveredMarketDetail;
+                _hoveredMarketSource = newHoveredMarketSource;
                 _hoveredDialogClose = newHoveredDialogClose;
                 _hoveredDialogButton = newHoveredDialogButton;
                 _loadFailedLinkHovered = newLoadFailedLinkHovered;

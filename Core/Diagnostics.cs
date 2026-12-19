@@ -253,7 +253,7 @@ namespace NotchPeninsula
             try { sb.AppendLine($"应用内缩放: {Renderer.GLOBAL_DPI:F2}"); } catch { }
             try
             {
-                string material = Renderer.IslandMaterialIndex switch { 4 => "液态玻璃重制版", 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
+                string material = Renderer.IslandMaterialIndex switch { 4 => "液态玻璃", 3 => "插件背景", 2 => "旧版液态玻璃（已下线）", 1 => "亚克力", _ => "实体" };
                 sb.AppendLine($"主题模式: {Renderer.ThemeMode}，背景材质: {material}");
                 sb.AppendLine($"岛体目标帧率: {NotchWindow.IslandRefreshRateHz} FPS（跟随目标显示器）");
                 if (Renderer.IslandGlassFamily)

@@ -1,4 +1,5 @@
-﻿using System.Text.Json.Nodes;
+using System.Text.Json.Nodes;
+using System.Globalization;
 using NotchPeninsula.Plugins;
 using SkiaSharp;
 
@@ -16,6 +17,7 @@ public sealed class IslandCanvas
     public float Width = 400f;
     public float Height = 200f;
     public CanvasNode[] Nodes = Array.Empty<CanvasNode>();
+    public CanvasBinds? Binds;
 
     public static IslandCanvas? Parse(JsonNode? node, Func<string, string?>? resolveAsset = null)
     {
@@ -31,6 +33,7 @@ public sealed class IslandCanvas
         {
             Width = Num(obj["width"]) ?? 400f,
             Height = Num(obj["height"]) ?? 200f,
+            Binds = CanvasBinds.Parse(obj["binds"]),
         };
         canvas.Nodes = ParseNodes(obj["nodes"], resolveAsset);
         return canvas.Nodes.Length == 0 ? null : canvas;
@@ -227,6 +230,8 @@ public sealed class IslandCanvas
         {
             Pointer = pointer,
             Now = Environment.TickCount64,
+            Clock = DateTimeOffset.Now,
+            Binds = Binds,
         };
         // 根级可见区 = 画布设计尺寸。指针已经被换算到设计坐标（见 JsCompatDetailPage.TryToCanvas），
         // 所以从画布边界起判才完整：画在画布外（y<0 的挂环 / 阴影溢出）的根节点不该有悬停态。
@@ -423,6 +428,8 @@ public sealed class IslandCanvas
         /// <summary>指针位置（画布设计坐标）。null = 鼠标不在详情页上，悬停态全部回落。</summary>
         public SKPoint? Pointer;
         public long Now;
+        public DateTimeOffset Clock;
+        public CanvasBinds? Binds;
 
         public DrawContext(SKCanvas canvas, RenderTheme theme, byte alpha,
             IReadOnlyDictionary<string, float>? scroll)
@@ -842,6 +849,10 @@ public sealed class IslandCanvas
             };
 
             string text = n.Text;
+            // 岛仔画布占位符：{cash} / {remaining} / {percent} / {thisHour} / {local} …
+            // 由画布级 binds 实时求值（counter / countdown / now / progress），每帧更新。
+            if (ctx.Binds != null && text.IndexOf('{') >= 0)
+                text = ctx.Binds.ResolveText(text, ctx.Clock);
 
             // loop.flow：跑马灯。max_width 挡不住的超长文本，岛仔会让它从右往左循环滚。
             // 画两遍（本体 + 接在末尾的那一段）就有无缝循环的效果，外边由祖先 clip 收边。
@@ -1160,4 +1171,121 @@ public sealed class CanvasPaint
     public float[]? GradientFrom;
     public float[]? GradientTo;
     public List<(float At, string Color)> Stops = new();
+}
+
+/// <summary>
+/// 岛仔 canvas 的 <c>binds</c>：文本里的 <c>{name}</c> 占位符在每帧绘制时按当前时间求值。
+/// 支持 counter（按秒累加的金额 / 百分比）、countdown（距离目标时间）、now（当前时间格式化）、progress。
+/// </summary>
+public sealed class CanvasBinds
+{
+    private readonly List<(string Key, JsonObject Spec)> _items = new();
+
+    public static CanvasBinds? Parse(JsonNode? node)
+    {
+        if (node is not JsonObject o) return null;
+        var binds = new CanvasBinds();
+        foreach (var kv in o)
+            if (kv.Value is JsonObject spec) binds._items.Add((kv.Key, spec));
+        return binds._items.Count > 0 ? binds : null;
+    }
+
+    public string ResolveText(string text, DateTimeOffset now)
+    {
+        if (text.IndexOf('{') < 0) return text;
+        var sb = new System.Text.StringBuilder(text.Length + 8);
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c == '{')
+            {
+                int j = text.IndexOf('}', i + 1);
+                if (j > i)
+                {
+                    string key = text[(i + 1)..j];
+                    string? val = Resolve(key, now);
+                    if (val != null) { sb.Append(val); i = j + 1; continue; }
+                }
+            }
+            sb.Append(c);
+            i++;
+        }
+        return sb.ToString();
+    }
+
+    private string? Resolve(string key, DateTimeOffset now)
+    {
+        foreach (var (k, spec) in _items)
+            if (string.Equals(k, key, StringComparison.Ordinal)) return Compute(spec, now);
+        return null;
+    }
+
+    private static double NowSeconds(DateTimeOffset now) => now.ToUnixTimeMilliseconds() / 1000.0;
+
+    private static double? Num(JsonNode? n)
+    {
+        if (n is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var d)) return d;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return l;
+        }
+        return null;
+    }
+
+    private static string? Compute(JsonObject spec, DateTimeOffset now)
+    {
+        double nowSec = NowSeconds(now);
+
+        if (spec["counter"] is JsonObject c)
+        {
+            double startValue = Num(c["start_value"]) ?? 0;
+            double perSec = Num(c["per_second"]) ?? 0;
+            double startAt = Num(c["start_at"]) ?? nowSec;
+            double until = Num(c["until"]) ?? double.PositiveInfinity;
+            double elapsed = Math.Clamp(nowSec - startAt, 0, double.IsInfinity(until) ? double.MaxValue : Math.Max(0, until - startAt));
+            double value = startValue + elapsed * perSec;
+            int decimals = (int)Math.Clamp(Num(c["decimals"]) ?? 0, 0, 6);
+            return value.ToString("F" + decimals, CultureInfo.InvariantCulture);
+        }
+
+        if (spec["countdown"] is JsonObject cd)
+        {
+            double target = Num(cd["target_at"]) ?? nowSec;
+            string fmt = cd["format"] is JsonValue fv && fv.TryGetValue<string>(out var fs) && fs.Length > 0 ? fs : "HH:mm:ss";
+            int total = (int)Math.Floor(Math.Max(0, target - nowSec));
+            int days = total / 86400;
+            int hh = fmt.Contains('d') ? (total % 86400) / 3600 : total / 3600;
+            int mm = (total % 3600) / 60;
+            int ss = total % 60;
+            string r = fmt;
+            if (r.Contains('d')) r = r.Replace("d", days.ToString(CultureInfo.InvariantCulture));
+            r = r.Replace("HH", hh.ToString("00", CultureInfo.InvariantCulture))
+                 .Replace("mm", mm.ToString("00", CultureInfo.InvariantCulture))
+                 .Replace("ss", ss.ToString("00", CultureInfo.InvariantCulture));
+            return r;
+        }
+
+        if (spec["now"] is JsonValue nv && nv.TryGetValue<string>(out var nowFmt))
+        {
+            string r = nowFmt;
+            r = r.Replace("yyyy", now.Year.ToString("0000", CultureInfo.InvariantCulture))
+                 .Replace("MM", now.Month.ToString("00", CultureInfo.InvariantCulture))
+                 .Replace("dd", now.Day.ToString("00", CultureInfo.InvariantCulture))
+                 .Replace("HH", now.Hour.ToString("00", CultureInfo.InvariantCulture))
+                 .Replace("mm", now.Minute.ToString("00", CultureInfo.InvariantCulture))
+                 .Replace("ss", now.Second.ToString("00", CultureInfo.InvariantCulture));
+            return r;
+        }
+
+        if (spec["progress"] is JsonArray pa && pa.Count >= 2)
+        {
+            double a = Num(pa[0]) ?? 0, b = Num(pa[1]) ?? 0;
+            double ratio = Math.Abs(b - a) < 1e-9 ? 0 : Math.Clamp((nowSec - a) / (b - a), 0, 1);
+            return (ratio * 100).ToString("0", CultureInfo.InvariantCulture);
+        }
+
+        return null;
+    }
 }

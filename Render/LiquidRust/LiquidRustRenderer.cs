@@ -244,7 +244,7 @@ internal static unsafe class LiquidRustRenderer
                     _lastDumpMs = Environment.TickCount64;
                     Dump($"rust_content_{iw}x{ih}.png", content, iw, ih);
                     Dump($"rust_out_{iw}x{ih}.png", pixels, iw, ih);
-                    Logger.Info($"[液态玻璃重制版] 转储 {iw}x{ih} src=({src.Left:F1},{src.Top:F1},{src.Right:F1},{src.Bottom:F1}) "
+                    Logger.Info($"[液态玻璃] 转储 {iw}x{ih} src=({src.Left:F1},{src.Top:F1},{src.Right:F1},{src.Bottom:F1}) "
                         + $"背板 {backdrop.Width}x{backdrop.Height} 输出中心 BGRA=({pixels[(ih / 2 * iw + iw / 2) * 4]},"
                         + $"{pixels[(ih / 2 * iw + iw / 2) * 4 + 1]},{pixels[(ih / 2 * iw + iw / 2) * 4 + 2]},{pixels[(ih / 2 * iw + iw / 2) * 4 + 3]})");
                 }
@@ -279,7 +279,7 @@ internal static unsafe class LiquidRustRenderer
         }
         catch (Exception ex)
         {
-            _lastError = "[液态玻璃重制版] " + ex.Message;
+                _lastError = "[液态玻璃] " + ex.Message;
             Invalidate();
             return null;
         }

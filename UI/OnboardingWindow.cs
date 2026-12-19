@@ -153,6 +153,8 @@ namespace NotchPeninsula
 
         // 用户选择（初值取自当前内存里的设置）
         private int _style, _theme, _material, _monitor, _mode;   // mode: 0 待机 / 1 普通
+        // 材质分段控件的显示顺序 → 内部材质号：实体 / 亚克力 / 液态玻璃（4，Rust 版）/ 插件背景。
+        private static readonly int[] MaterialIds = [0, 1, 4, 3];
         private bool _autoStart;
         private bool _listOpen;
         private string[] _monitors = ["显示器 1"];
@@ -701,8 +703,9 @@ namespace NotchPeninsula
 
                 case ACT_MATERIAL:
                     // 所以「点到的还是当前那档」时什么都不做 —— 否则玻璃 2 用户会在这一页被悄悄改回玻璃 1。
-                    if (Renderer.MediaBackgroundNeedsAcrylic || val == _material) break;
-                    _material = val;
+                    int materialId = MaterialIds[Math.Clamp(val, 0, MaterialIds.Length - 1)];
+                    if (Renderer.MediaBackgroundNeedsAcrylic || materialId == _material) break;
+                    _material = materialId;
                     Renderer.IslandMaterialIndex = _material;
                     // 切到玻璃会把 ThemeMode 钳成自动，界面上的分段控件跟着回到第 3 格。
                     _theme = Renderer.ThemeMode;
@@ -1064,11 +1067,12 @@ namespace NotchPeninsula
 
             Row(c, BODY_TOP, "形态", ["经典刘海", "悬浮灵动岛"], _style, ACT_STYLE, CTRL_X, CTRL_W);
             // 液态玻璃下主题固定自动：第三格换成「自动」，整排只读（act = -1 既不吃 hover 也不吃点击）。
-            bool themeLocked = _material == 2;
+            bool themeLocked = _material == 2 || _material == 4;
             Row(c, BODY_TOP + ROW_GAP, "主题配色",
                 themeLocked ? ["黑", "白", "自动"] : ["黑", "白", "跟随系统"],
                 _theme, themeLocked ? -1 : ACT_THEME, CTRL_X, CTRL_W);
-            Row(c, BODY_TOP + ROW_GAP * 2f, "背景材质", ["实体", "亚克力", "液态玻璃", "插件背景"], _material, Renderer.MediaBackgroundNeedsAcrylic ? -1 : ACT_MATERIAL, CTRL_X, CTRL_W);
+            int materialSel = Math.Max(0, Array.IndexOf(MaterialIds, _material));
+            Row(c, BODY_TOP + ROW_GAP * 2f, "背景材质", ["实体", "亚克力", "液态玻璃", "插件背景"], materialSel, Renderer.MediaBackgroundNeedsAcrylic ? -1 : ACT_MATERIAL, CTRL_X, CTRL_W);
         }
 
         private void DrawPreview(SKCanvas c, SKRect box)
@@ -1078,7 +1082,7 @@ namespace NotchPeninsula
             _fill.Color = M(Light ? SKColors.White : SKColors.Black);
             // 插件背景：预览里同样不画底色，只留描边和下面那几根内容条示意。
             if (_material == 3) _fill.Color = SKColors.Transparent;
-            else if (_material != 0) _fill.Color = _fill.Color.WithAlpha((byte)(_fill.Color.Alpha * (_material == 2 ? 0.74f : 0.62f)));
+            else if (_material != 0) _fill.Color = _fill.Color.WithAlpha((byte)(_fill.Color.Alpha * (_material == 2 || _material == 4 ? 0.74f : 0.62f)));
             _stroke.Color = M(Light ? new SKColor(0, 0, 0, 34) : new SKColor(255, 255, 255, 46));
             _stroke.StrokeWidth = 1f;
 

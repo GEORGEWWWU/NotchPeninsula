@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using NotchPeninsula.JsCompat;
 using SkiaSharp;
@@ -27,6 +27,7 @@ namespace NotchPeninsula
         private bool _jsCompatHintIsError;
         private int _jsCompatHoverCard = -1;
         private int _jsCompatHoverButton = -1;
+        private int _jsCompatHoverLink = -1;
 
         // ---- 几何 ----
 
@@ -51,6 +52,23 @@ namespace NotchPeninsula
             float x = JsLeft;
             for (int i = 0; i < index; i++) x += JsActionButtons[i].Width + JS_BTN_GAP;
             return new SKRect(x, JsActionsTop, x + JsActionButtons[index].Width, JsActionsTop + JS_ACTION_H);
+        }
+
+        // 页头右上角的两个外链按钮（与标题同一行，右对齐）。
+        private static readonly (string Text, float Width, string Url)[] JsLinkButtons =
+        [
+            ("岛仔Github", 96f, "https://github.com/Renly1994/xiaotang-daozai"),
+            ("岛仔插件Github", 128f, "https://github.com/Renly1994/xiaotang-daozai-plugins"),
+        ];
+
+        private SKRect JsLinkRect(int index)
+        {
+            float total = 0f;
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+                total += JsLinkButtons[i].Width + (i > 0 ? JS_BTN_GAP : 0f);
+            float x = JsRight - total;
+            for (int i = 0; i < index; i++) x += JsLinkButtons[i].Width + JS_BTN_GAP;
+            return new SKRect(x, JsPageTop, x + JsLinkButtons[index].Width, JsPageTop + JS_ACTION_H);
         }
 
         private SKRect JsGlobalSwitchRect => new(JsRight - JS_SWITCH_W, JsActionsTop + 4f,
@@ -89,11 +107,17 @@ namespace NotchPeninsula
         /// 设置页里满地都是方角按钮会很吵，胶囊和小圆角卡片更搭。
         /// </summary>
         private void DrawJsPill(SKCanvas canvas, SKRect rect, string text,
-            bool primary = false, bool hovered = false, bool danger = false)
+            bool primary = false, bool hovered = false, bool danger = false, bool disabled = false)
         {
             float radius = rect.Height / 2f;
 
-            if (primary)
+            if (disabled)
+            {
+                _dynamicFillPaint.Color = Overlay(8);
+                canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
+                _subTextPaint.Color = Neutral(90);
+            }
+            else if (primary)
             {
                 _dynamicFillPaint.Color = AccentText.WithAlpha(hovered ? (byte)255 : (byte)225);
                 canvas.DrawRoundRect(rect, radius, radius, _dynamicFillPaint);
@@ -173,6 +197,9 @@ namespace NotchPeninsula
             canvas.DrawText(title, JsLeft, titleBaseline, _uiTextPaint);
             DrawInlineBadge(canvas, JsLeft + _uiTextPaint.MeasureText(title) + 8f, titleCenterY, "实验性");
 
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+                DrawJsPill(canvas, JsLinkRect(i), JsLinkButtons[i].Text, hovered: _jsCompatHoverLink == i);
+
             _subTextPaint.Color = SecondaryText;
             canvas.DrawText($"针对岛仔插件的兼容层，拓宽插件系统能力 · 已安装 {entries.Count} · 启用 {enabled}",
                 JsLeft, JsPageTop + 40f, _subTextPaint);
@@ -204,8 +231,10 @@ namespace NotchPeninsula
         {
             DrawSettingsCard(canvas, card);
 
+            // 总开关关闭：下面整列置灰（标题、按钮、开关都变灰），并隐藏「运行中 / 已停用」等状态文字。
+            bool globalOff = !JsCompatService.Instance.GlobalEnabled;
             bool hasError = entry.Package.LoadError.Length > 0 || entry.LastError.Length > 0;
-            _uiTextPaint.Color = entry.Enabled ? _fgColor : SecondaryText;
+            _uiTextPaint.Color = globalOff ? Neutral(95) : entry.Enabled ? _fgColor : SecondaryText;
             canvas.DrawText(TruncateText(entry.Name, _uiTextPaint, card.Width - 320f),
                 card.Left + 16f, card.Top + 27f, _uiTextPaint);
 
@@ -216,14 +245,25 @@ namespace NotchPeninsula
                 : "运行中";
             string version = entry.Package.Version.Length > 0 ? $"v{entry.Package.Version} · " : "";
 
-            _subTextPaint.Color = hasError ? DangerText : SecondaryText;
-            canvas.DrawText(TruncateText(version + state, _subTextPaint, card.Width - 320f),
-                card.Left + 16f, card.Top + 47f, _subTextPaint);
+            if (globalOff)
+            {
+                _subTextPaint.Color = Neutral(95);
+                string onlyVer = version.TrimEnd(' ', '·');
+                if (onlyVer.Length > 0)
+                    canvas.DrawText(TruncateText(onlyVer, _subTextPaint, card.Width - 320f),
+                        card.Left + 16f, card.Top + 47f, _subTextPaint);
+            }
+            else
+            {
+                _subTextPaint.Color = hasError ? DangerText : SecondaryText;
+                canvas.DrawText(TruncateText(version + state, _subTextPaint, card.Width - 320f),
+                    card.Left + 16f, card.Top + 47f, _subTextPaint);
+            }
             _subTextPaint.Color = SecondaryText;
 
-            DrawJsPill(canvas, JsCardConfigRect(card), "配置", hovered: _jsCompatHoverCard == index);
-            DrawJsPill(canvas, JsCardRemoveRect(card), "移除", danger: true);
-            DrawSettingsSwitch(canvas, JsCardSwitchRect(card), entry.Enabled, false);
+            DrawJsPill(canvas, JsCardConfigRect(card), "配置", hovered: _jsCompatHoverCard == index && !globalOff, disabled: globalOff);
+            DrawJsPill(canvas, JsCardRemoveRect(card), "移除", danger: true, disabled: globalOff);
+            DrawSettingsSwitch(canvas, JsCardSwitchRect(card), entry.Enabled, false, enabled: !globalOff);
         }
 
         // ---- 交互 ----
@@ -281,9 +321,13 @@ namespace NotchPeninsula
             // 顺带刷新 hover 索引（这个函数本来就跟着鼠标移动调用），按钮高亮才有反馈
             _jsCompatHoverButton = -1;
             _jsCompatHoverCard = -1;
+            _jsCompatHoverLink = -1;
 
             for (int i = 0; i < JsActionButtons.Length; i++)
                 if (JsActionRect(i).Contains(x, y)) { _jsCompatHoverButton = i; return true; }
+
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+                if (JsLinkRect(i).Contains(x, y)) { _jsCompatHoverLink = i; return true; }
 
             if (JsGlobalSwitchRect.Contains(x, y)) return true;
 
@@ -538,7 +582,9 @@ namespace NotchPeninsula
                     string id = _jsConfirmRemoveId;
                     _jsConfirmRemoveId = "";
                     var (ok, msg) = JsCompatService.Instance.Remove(id);
-                    SetJsCompatHint(msg, !ok);
+                    // 移除成功不弹提示（列表里少了一张卡就是反馈）；只有失败才在页内报错。
+                    if (!ok) SetJsCompatHint(msg, true);
+                    else Render();
                     return true;
                 }
 
@@ -567,9 +613,19 @@ namespace NotchPeninsula
             if (JsGlobalSwitchRect.Contains(x, y))
             {
                 service.GlobalEnabled = !service.GlobalEnabled;
-                SetJsCompatHint(service.GlobalEnabled ? "总开关已打开" : "总开关已关闭，所有岛仔插件停止刷新");
+                Render();   // 不再弹「已打开/已关闭」提示：总开关本身与下方置灰就是反馈
                 return true;
             }
+
+            for (int i = 0; i < JsLinkButtons.Length; i++)
+            {
+                if (!JsLinkRect(i).Contains(x, y)) continue;
+                OpenJsLink(JsLinkButtons[i].Url);
+                return true;
+            }
+
+            // 总开关关闭时下面整列置灰 = 不可操作（配置 / 移除 / 单插件开关都等总开关打开后再点）。
+            if (!service.GlobalEnabled) return true;
 
             var entries = service.Entries;
             int shown = Math.Min(entries.Count, JsVisibleCards());
@@ -684,6 +740,20 @@ namespace NotchPeninsula
             {
                 Logger.Warn($"[JsCompat] 打开目录失败: {ex.Message}");
                 SetJsCompatHint("打开目录失败：" + ex.Message, true);
+            }
+        }
+
+        /// <summary>打开页头的岛仔 GitHub 链接（默认浏览器）。失败只在页内提示，不弹窗打断。</summary>
+        private void OpenJsLink(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"[JsCompat] 打开链接失败: {ex.Message}");
+                SetJsCompatHint("打开链接失败：" + ex.Message, true);
             }
         }
 

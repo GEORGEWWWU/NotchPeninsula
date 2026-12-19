@@ -6,7 +6,9 @@ namespace NotchPeninsula
     {
         private const int PluginColumns = 2;
         private const float PluginTileGap = 6f;
-        private const float PluginTileHeight = 58f;
+        // 58 → 64：7 行正好铺满列表区（7×70−6 = 484px，可用 486px），底缘不再剩一条空带。
+        // 再高就会从 7 行掉成 6 行（那才是真的空更多）；渲染 / 命中 / 滚轮全走 PluginTilePitch，自动同步。
+        private const float PluginTileHeight = 64f;
         private const float PluginTilePitch = PluginTileHeight + PluginTileGap;
         private const float PluginButtonsTop = (PluginTileHeight - 20f) / 2f;
         private const float MarketButtonsTop = PluginTileHeight / 2f;

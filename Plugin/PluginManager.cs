@@ -382,7 +382,9 @@ public sealed class PluginManager
     {
         // 系统感知总开关决定「电量 / 电源」这一行出不出现，必须并进缓存版本，
         // 否则总开关一关，设置页还拿着旧列表继续显示那一行。
-        int version = unchecked(ChangeVersion * 2 + (SystemAwareness.UserEnabled ? 1 : 0));
+        // 岛仔兼容总开关也并进版本：关掉后「显示设置」里不能再留任何岛仔插件的行。
+        int version = unchecked(ChangeVersion * 4 + (SystemAwareness.UserEnabled ? 2 : 0)
+                                + (JsCompatService.Instance.GlobalEnabled ? 1 : 0));
         lock (_displayItemsLock)
         {
             var cached = silent ? _silentDisplayItemsCache : _displayItemsCache;
@@ -401,6 +403,7 @@ public sealed class PluginManager
                 if (JsCompatService.Instance.IsCompatKey(key))
                 {
                     if (silent) continue;
+                    if (!JsCompatService.Instance.GlobalEnabled) continue;   // 总开关关闭：折叠态 / 显示设置都不出现岛仔插件
                     if (!JsCompatService.Instance.TryGetDisplay(key, out string compatName, out bool compatEnabled, out bool compatShown)) continue;
                     // 和普通插件一致：总开关关掉的不出现在「显示内容」里（要重新启用去 JS 插件兼容页）。
                     if (!compatEnabled) continue;

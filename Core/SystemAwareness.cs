@@ -66,7 +66,7 @@ public static partial class SystemAwareness
     public static bool UserEnabled { get; set; }
 
     // P5：内置感知项逐项隐藏。分类对应 Category（volume/input/device/power），
-    // 每项默认显示；总开关（UserEnabled）与静默模式在此之前的 EffectiveEnabled 里已判定。
+    // 每项默认显示；总开关（UserEnabled）在此之前的 EffectiveEnabled 里已判定。
     private static readonly System.Collections.Generic.Dictionary<string, bool> _categoryEnabled =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -103,8 +103,11 @@ public static partial class SystemAwareness
         if (_categoryEnabled.ContainsKey(key)) _categoryEnabled[key] = enabled;
     }
 
-    /// <summary>静默模式下强制关闭；用户设置保持不变。</summary>
-    public static bool EffectiveEnabled => UserEnabled && !Renderer.SilentActive;
+    /// <summary>
+    /// 是否真正生效。静默模式不再强制关闭：与普通消息通知一致，事件到达时岛照样弹出来，
+    /// 由 NotchWindow 的 isToastActive → silentHiding 把岛临时放大显示（用户设置保持不变）。
+    /// </summary>
+    public static bool EffectiveEnabled => UserEnabled;
 
     private static readonly ConcurrentQueue<SystemAwarenessEvent> _queue = new();
     // 渲染线程私有的「溢出批」：一批事件超过岛宽上限时，放不下的整批退回这里，下次优先出队。
@@ -166,7 +169,7 @@ public static partial class SystemAwareness
     }
 
     /// <summary>
-    /// 渲染线程取一整批（同一轮 tick 的事件横排展示）。静默模式下直接丢弃并清空。
+    /// 渲染线程取一整批（同一轮 tick 的事件横排展示）。总开关关闭时丢弃并清空。
     /// 溢出批优先出队，保证「排满转下一批」的 FIFO 顺序。
     /// </summary>
     public static List<SystemAwarenessEvent>? TakeBatch()
@@ -212,7 +215,7 @@ public static partial class SystemAwareness
     private static void Enqueue(SystemAwarenessEvent e, string category = "")
     {
         if (!EffectiveEnabled) return;
-        // P5 优先级：静默（EffectiveEnabled 已含）> 总开关（同上）> 分项开关。
+        // P5 优先级：总开关（EffectiveEnabled）> 分项开关。
         if (!string.IsNullOrEmpty(category) && !IsCategoryEnabled(category)) return;
         // 队列上限：用户连续拖动音量时不能把岛变成播报机。
         if (_queue.Count >= 12) return;

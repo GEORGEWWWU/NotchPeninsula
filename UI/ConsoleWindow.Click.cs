@@ -201,8 +201,16 @@ namespace NotchPeninsula
                 ClosePluginSettings();
                 if (tab == 7)
                 {
-                    if (_marketError.Length > 0 && !_marketFetching) _marketTriedFetch = false;   // 上次拉取失败：这次重试
-                    EnsureMarketData();
+                    if (_marketSourceDaozai)
+                    {
+                        if (_marketDaozaiError.Length > 0 && !_marketDaozaiFetching) _marketDaozaiTriedFetch = false;
+                        EnsureDaozaiData();
+                    }
+                    else
+                    {
+                        if (_marketError.Length > 0 && !_marketFetching) _marketTriedFetch = false;   // 上次拉取失败：这次重试
+                        EnsureMarketData();
+                    }
                 }
             }
 
@@ -243,7 +251,7 @@ namespace NotchPeninsula
                     break;
                 case DropdownKind.Material:
                     if (Renderer.MediaBackgroundNeedsAcrylic) break;
-                    // option 是显示顺序下标，换算回内部材质号（重制版显示在插件背景上面但仍是 4）。
+                    // option 是显示顺序下标，换算回内部材质号（液态玻璃是 4；旧版液态玻璃已下线）。
                     Renderer.IslandMaterialIndex = MaterialOrder[Math.Clamp(option, 0, MaterialOrder.Length - 1)];
                     Renderer.ApplyThemeColors();
                     Program.SaveSetting("IslandAcrylic", Renderer.IslandAcrylic ? 1 : 0);
@@ -813,7 +821,6 @@ namespace NotchPeninsula
             }
             else if (_awarenessToggleHovered)
             {
-                if (Renderer.SilentActive) return;   // 静默模式强制关闭，不允许改
                 SystemAwareness.UserEnabled = !SystemAwareness.UserEnabled;
                 Program.SaveSetting("SystemAwarenessEnabled", SystemAwareness.UserEnabled ? 1 : 0);
                 if (!SystemAwareness.UserEnabled) SystemAwareness.Clear();
@@ -837,9 +844,9 @@ namespace NotchPeninsula
             }
             else if (_selectedTab == 0 && _animLevelHovered >= 0)
             {
-                // 动画档位：立刻生效并持久化；性能档下各处时长经 AnimationProfile 一帧走完。
-                AnimationProfile.Level = _animLevelHovered;
-                Program.SaveSetting(AnimationProfile.SettingKey, AnimationProfile.Level);
+                // 开场动画选项：只改开场分镜，立刻生效并持久化；其它动画保持默认、不受影响。
+                AnimationProfile.IntroLevel = _animLevelHovered;
+                Program.SaveSetting(AnimationProfile.SettingKey, AnimationProfile.IntroLevel);
                 Render();
             }
             else if (_mediaToggleHovered)
@@ -1278,12 +1285,39 @@ namespace NotchPeninsula
                 else if (_hoveredMarketRefresh)               // 刷新按钮：重新拉取市场数据
                 {
                     if (_marketSearchFocused) _marketSearchFocused = false;
-                    if (!_marketFetching)                     // 拉取中点了也不重入
+                    if (!MarketActiveFetching)                // 拉取中点了也不重入
                     {
-                        _marketTriedFetch = false;            // 放开 EnsureMarketData 的幂等闸
-                        _marketError = "";
+                        if (_marketSourceDaozai)
+                        {
+                            _marketDaozaiTriedFetch = false;
+                            _marketDaozaiError = "";
+                        }
+                        else
+                        {
+                            _marketTriedFetch = false;        // 放开 EnsureMarketData 的幂等闸
+                            _marketError = "";
+                        }
                         _marketScroll = 0;
-                        EnsureMarketData();
+                        if (_marketSourceDaozai) EnsureDaozaiData(); else EnsureMarketData();
+                    }
+                    Render();
+                }
+                else if (_hoveredMarketSource >= 0)           // 来源切换：NPS 原生（默认） / 岛仔兼容
+                {
+                    bool wantDaozai = _hoveredMarketSource == 1;
+                    if (wantDaozai != _marketSourceDaozai)
+                    {
+                        _marketSourceDaozai = wantDaozai;
+                        _marketCategoryKey = "all";
+                        _marketSearch = "";
+                        _marketSearchCaret = _marketSearchSelAnchor = 0;
+                        _marketSortIndex = 0;
+                        _marketScroll = 0;
+                        _marketPlugins = wantDaozai ? _marketDaozaiPlugins : _marketNativePlugins;
+                        RefreshMarketFilter();
+                        if (wantDaozai) EnsureDaozaiData(); else EnsureMarketData();
+                        _marketHint = "";
+                        _marketHintIsError = false;
                     }
                     Render();
                 }

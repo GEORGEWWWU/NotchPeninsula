@@ -146,10 +146,10 @@ namespace NotchPeninsula
         private const float MAT_SUB_DY = 96f;
 
         private static readonly string[] ThemeLabels = ["黑", "白", "系统"];
-        private static readonly string[] MaterialLabels = ["实体", "亚克力", "液态玻璃", "液态玻璃重制版", "插件背景"];
-        // 下拉只调整显示顺序：重制版（内部材质号 4）排在插件背景（3）上面。
-        // 内部号保持不变——持久化设置和全部材质判断都按内部号走，动号会破坏已保存的配置。
-        private static readonly int[] MaterialOrder = [0, 1, 2, 4, 3];
+        // 旧版液态玻璃（内部号 2）已下线：老配置在 Program.LoadSettings 里迁移到 4；这里不再列出。
+        // 显示顺序：实体 / 亚克力 / 液态玻璃（内部材质号 4，Rust 版）/ 插件背景。
+        private static readonly string[] MaterialLabels = ["实体", "亚克力", "液态玻璃", "插件背景"];
+        private static readonly int[] MaterialOrder = [0, 1, 4, 3];
         private static readonly string[] RhythmColorLabels = ["专辑取色", "白色", "黑色", "粉色"];
         private static readonly string[] OpacityLabels = ["0%", "25%", "50%", "75%", "100%"];
         private static readonly string[] ImmersiveOpacityLabels =

@@ -142,7 +142,9 @@ public static class WidgetKit
 
         if (!(content > 0f) || float.IsInfinity(content) || float.IsNaN(content)) return 0f;
 
-        float total = MathF.Ceiling(content) + MathF.Max(0f, padX) * 2f;
+        // 多留 2px 安全量：亚像素舍入 + 字体缓存/光栅化差异会让插件侧 Ellipsize 的 MeasureText
+        // 比宿主测量略大一点（实测 OneSaying 一类原生插件最后一个字被换成省略号）。槽位给宽一点就不会误截。
+        float total = MathF.Ceiling(content) + 2f + MathF.Max(0f, padX) * 2f;
         return total > 0f ? total : 0f;
     }
 

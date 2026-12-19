@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text.Json;
 using SkiaSharp;
 using NotchPeninsula.Plugins;
+using NotchPeninsula.JsCompat;
 
 namespace NotchPeninsula
 {
@@ -32,6 +33,9 @@ namespace NotchPeninsula
             public string FileUrl = "";      // 绝对下载地址
             public bool IsZip;               // zip = 目录型插件包，解压成 plugins/<id>/ 安装
             public string Tags = "";         // 标签（" · " 连接，详情弹窗里显示）
+            public bool IsDaozai;            // 岛仔兼容来源（JS 兼容层，走 JsCompatService 安装/卸载）
+            public string Sha256 = "";       // 岛仔 catalog 的包校验值
+            public List<string> DaozaiFiles = new();   // 岛仔插件目录根层的文件名单（直接落成 plugins/js/<id>/ 目录，不打 zip）
         }
 
         private const string MarketApiUrl = "https://nps.georgewu.top/admin/api.php";
@@ -43,13 +47,25 @@ namespace NotchPeninsula
         /// 打开对应页面，不再弹本地详情弹窗 —— 官网那页信息更全，也不用在本地维护一份文案。
         /// </summary>
         private const string MarketPluginPageUrl = "https://nps.georgewu.top/plugins.php?id=";
+        // 岛仔兼容源：列表与文件全部走 GitHub（经 gh-proxy 加速）；只有详情按钮直接跳 GitHub 页面。
+        private const string DaozaiRepo = "Renly1994/xiaotang-daozai-plugins";
+        private const string DaozaiApiRepo = "https://api.github.com/repos/" + DaozaiRepo;
+        private const string DaozaiRawBase = "https://raw.githubusercontent.com/" + DaozaiRepo + "/main/";
+        private const string DaozaiDetailUrl = "https://github.com/Renly1994/xiaotang-daozai-plugins/tree/main/plugins/";
+        // 列表索引：岛仔发布脚本推的官方 catalog.json（单请求，秒开；含名称/版本/作者/官方标识/简介）。
+        // 只有这个索引走 Gitee 官方源；插件文件下载仍走 GitHub + ghproxy。
+        private const string DaozaiCatalogUrl = "https://gitee.com/api/v5/repos/xiaotangtoken/xiaotang-daozai-plugins/contents/stable/catalog.json?ref=master";
+        // 岛仔官方实现（spike/market.rs）：安装包从镜像仓 stable/ 直接取发布的 ZIP（国内源，快），并校 SHA-256。
+        private const string DaozaiZipBase = "https://gitee.com/xiaotangtoken/xiaotang-daozai-plugins/raw/master/stable/";
 
         /// <summary>「详情」按钮：跳到官网插件市场里这个插件的详情页。</summary>
         private void OpenMarketPluginPage(MarketPlugin mp)
         {
             string url = string.IsNullOrWhiteSpace(mp.Id)
                 ? PluginManager.MarketplaceUrl
-                : MarketPluginPageUrl + Uri.EscapeDataString(mp.Id);
+                : mp.IsDaozai
+                    ? DaozaiDetailUrl + Uri.EscapeDataString(mp.Id)
+                    : MarketPluginPageUrl + Uri.EscapeDataString(mp.Id);
             try
             {
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
@@ -62,10 +78,19 @@ namespace NotchPeninsula
             }
         }
 
-        private static readonly HttpClient _marketHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+        private static readonly HttpClient _marketHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
 
         private List<MarketPlugin> _marketPlugins = new();   // 原始列表（API 返回）
         private List<MarketPlugin> _marketView = new();      // 过滤视图（分类 + 搜索），列表渲染/命中/点击都用它
+        private List<MarketPlugin> _marketNativePlugins = new();
+        private List<MarketPlugin> _marketDaozaiPlugins = new();
+        private bool _marketSourceDaozai;                    // false = NPS 原生（默认），true = 岛仔兼容
+        private int _hoveredMarketSource = -1;               // 0 = NPS 原生，1 = 岛仔兼容
+        private bool _marketDaozaiFetching;
+        private bool _marketDaozaiTriedFetch;
+        private string _marketDaozaiError = "";
+        private bool MarketActiveFetching => _marketSourceDaozai ? _marketDaozaiFetching : _marketFetching;
+        private string MarketActiveError => _marketSourceDaozai ? _marketDaozaiError : _marketError;
 
         // 从岛上的通知点进来时要定位的插件 id：市场数据可能还在后台拉，先记下来，
         // 等 RenderTabMarket 重建过滤视图后再打开详情（见 TryOpenPendingMarketDetail）。
@@ -363,7 +388,7 @@ namespace NotchPeninsula
 
         // ---- 布局真源 ----
         // 列表是「两列磁贴」：行高 / 间距 / 列宽全在 ConsoleWindow.PluginLayout.cs
-        // （PluginTileHeight 58 + PluginTileGap 6 = 行距 64），渲染 / 命中 / 滚轮三处共用，改一处必须同步。
+        // （PluginTileHeight 64 + PluginTileGap 6 = 行距 70），渲染 / 命中 / 滚轮三处共用，改一处必须同步。
         // 这里只负责「顶部操作卡有多高」，它决定下面列表卡的起点。
 
         // 「我的插件」顶部操作卡：只有三个按钮（标题已删），整卡 48 高，按钮垂直居中。
@@ -385,11 +410,12 @@ namespace NotchPeninsula
         private float MarketSearchX => CONTENT_TEXT_X + MarketCatBtnW + 16f;       // 350
         private float MarketSearchW => MarketRefreshX + MarketRefreshW - MarketSearchX;
 
-        private const float MarketStatusRowY = TITLE_BAR_HEIGHT + 58f;  // 第二行顶（90）
+        private const float MarketStatusRowY = TITLE_BAR_HEIGHT + 53f;  // 第二行顶（89，上移 5px）
         private const float MarketStatusBaseline = MarketStatusRowY + 17f;
         private const float MarketRefreshW = 50f;
         private float MarketRefreshX => WIDTH - MarketRightPad - MarketRefreshW;   // 514
-        private const float MarketTileTop = TITLE_BAR_HEIGHT + 96f;
+        // 牌区整体上移 8px（96 → 88），紧跟在第二行控件下面；下面仍保持 7 行 × 64 的满行高。
+        private const float MarketTileTop = TITLE_BAR_HEIGHT + 88f;
 
         private float MarketChkX => CONTENT_TEXT_X;
         private const float MarketChkBoxSize = 16f;
@@ -400,6 +426,21 @@ namespace NotchPeninsula
 
         private const float MarketBtnW = 50f;
         private const float MarketRightPad = CONTENT_TEXT_RM + 8f;                      // 市场行右侧基准（36）
+
+        // 来源切换：状态行中间的两个胶囊按钮（NPS 原生 / 岛仔兼容），右对齐到排序下拉左侧。
+        private const float MarketSrcNativeW = 96f;
+        private const float MarketSrcDaozaiW = 96f;
+        private const float MarketSrcGap = 8f;
+        private const float MarketSrcH = 25f;
+        private SKRect MarketSourceRect(int index)
+        {
+            float total = MarketSrcNativeW + MarketSrcGap + MarketSrcDaozaiW;
+            float x = MarketSortX - 14f - total;
+            if (index == 1) x += MarketSrcNativeW + MarketSrcGap;
+            float w = index == 0 ? MarketSrcNativeW : MarketSrcDaozaiW;
+            float y = MarketStatusRowY + (MarketControlH - MarketSrcH) / 2f;
+            return new SKRect(x, y, x + w, y + MarketSrcH);
+        }
 
         // 排序下拉：贴着刷新按钮左侧，同一行高。
         private const float MarketSortW = 76f;
@@ -442,10 +483,14 @@ namespace NotchPeninsula
 
             _marketView.Clear();
             string q = _marketSearch.Trim();
-            bool filterCat = !string.Equals(_marketCategoryKey, "all", StringComparison.OrdinalIgnoreCase);
+            bool filterCat = !_marketSourceDaozai && !string.Equals(_marketCategoryKey, "all", StringComparison.OrdinalIgnoreCase);
             foreach (var mp in _marketPlugins)
             {
-                if (_marketOnlyInstalled && MatchLocalPlugin(mp) == null) continue;   // 只看已安装
+                if (_marketOnlyInstalled)
+                {
+                    bool installed = mp.IsDaozai ? MatchLocalDaozai(mp) != null : MatchLocalPlugin(mp) != null;
+                    if (!installed) continue;   // 只看已安装
+                }
                 if (filterCat && !string.Equals(mp.Category, _marketCategoryKey, StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (q.Length > 0
@@ -510,7 +555,12 @@ namespace NotchPeninsula
                 try
                 {
                     string json = await _marketHttp.GetStringAsync(MarketApiUrl);
-                    _marketPlugins = ParseMarket(json);
+                    _marketNativePlugins = ParseMarket(json);
+                    if (!_marketSourceDaozai)
+                    {
+                        _marketPlugins = _marketNativePlugins;
+                        _marketDataDirty = true;   // 过滤视图重建放到 UI 线程（见 RenderTabMarket）
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -520,11 +570,216 @@ namespace NotchPeninsula
                 finally
                 {
                     _marketFetching = false;
-                    _marketDataDirty = true;   // 过滤视图重建放到 UI 线程（见 RenderTabMarket）
                     InvalidateMarketUpdateCount();   // 市场数据换了一批：可更新计数作废重算
                     PostAsyncRerender();
                 }
             });
+        }
+
+        /// <summary>岛仔兼容源：拉官方 Gitee 镜像的 stable/catalog.json（API 返回 base64 内容）。</summary>
+        private void EnsureDaozaiData()
+        {
+            if (_marketDaozaiTriedFetch || _marketDaozaiFetching) return;
+            _marketDaozaiTriedFetch = true;
+            _marketDaozaiFetching = true;
+            _marketDaozaiError = "";
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    try
+                    {
+                        // 快路径：岛仔官方发布的 catalog.json（一次请求拿到全部 86 个插件元数据）。
+                        string outer = await _marketHttp.GetStringAsync(DaozaiCatalogUrl);
+                        using var cdoc = JsonDocument.Parse(outer);
+                        string b64 = cdoc.RootElement.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+                        string json = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                        _marketDaozaiPlugins = ParseDaozaiCatalog(json);
+                    }
+                    catch (Exception fastEx)
+                    {
+                        // 兜底：官方索引访问不了时才退回 GitHub 逐插件读取（较慢）。
+                        Logger.Warn($"[Market] 岛仔 catalog 快路径失败，改走 GitHub：{fastEx.Message}");
+                        _marketDaozaiPlugins = await FetchDaozaiFromGithubAsync();
+                    }
+                    if (_marketSourceDaozai)
+                    {
+                        _marketPlugins = _marketDaozaiPlugins;
+                        _marketDataDirty = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _marketDaozaiError = "岛仔兼容列表加载失败，请点击刷新重试";
+                    Logger.Error("[Market] 拉取岛仔兼容列表失败", ex);
+                }
+                finally
+                {
+                    _marketDaozaiFetching = false;
+                    InvalidateMarketUpdateCount();   // 岛仔列表换了一批：可更新计数作废重算（与 EnsureMarketData 对齐）
+                    PostAsyncRerender();
+                }
+            });
+        }
+
+        /// <summary>
+        /// 岛仔兼容源列表：GitHub git/trees 一次拿全仓库文件清单（经 gh-proxy）→ 并发拉取各
+        /// plugins/&lt;id&gt;/plugin.json 元数据（同样 gh-proxy）→ 组成市场卡片数据。全部走 GitHub 加速。
+        /// </summary>
+        private async Task<List<MarketPlugin>> FetchDaozaiFromGithubAsync()
+        {
+            string treeJson = await GhGetStringAsync(DaozaiApiRepo + "/git/trees/main?recursive=1");
+            using var treeDoc = JsonDocument.Parse(treeJson);
+            var filesByPlugin = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            string officialBlobSha = "";
+            if (treeDoc.RootElement.TryGetProperty("tree", out var tree) && tree.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var t in tree.EnumerateArray())
+                {
+                    if (!t.TryGetProperty("type", out var tp) || tp.GetString() != "blob") continue;
+                    string path = t.TryGetProperty("path", out var pv) ? pv.GetString() ?? "" : "";
+                    if (path == ".github/official-plugins.json")
+                    {
+                        officialBlobSha = t.TryGetProperty("sha", out var sv) ? sv.GetString() ?? "" : "";
+                        continue;
+                    }
+                    if (!path.StartsWith("plugins/", StringComparison.Ordinal)) continue;
+                    string rest = path["plugins/".Length..];
+                    int slash = rest.IndexOf('/');
+                    if (slash <= 0) continue;
+                    string id = rest[..slash];
+                    string rel = rest[(slash + 1)..];
+                    if (rel.Length == 0 || rel.Contains('/')) continue;   // 兼容层只读目录根层文件
+                    if (!filesByPlugin.TryGetValue(id, out var fl)) filesByPlugin[id] = fl = new List<string>();
+                    fl.Add(rel);
+                }
+            }
+
+            // 官方标识：仓库 .github/official-plugins.json（经 git/blobs API 读取，ghproxy 对 raw 点文件会 403）
+            var official = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (officialBlobSha.Length > 0)
+                {
+                string blobJson = await GhGetStringAsync(DaozaiApiRepo + "/git/blobs/" + officialBlobSha);
+                using var blobDoc = JsonDocument.Parse(blobJson);
+                string b64 = blobDoc.RootElement.TryGetProperty("content", out var cv) ? cv.GetString() ?? "" : "";
+                string offJson = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64.Replace("\n", "").Replace("\r", "")));
+                using var offDoc = JsonDocument.Parse(offJson);
+                void AddOfficial(JsonElement el)
+                {
+                    if (el.ValueKind == JsonValueKind.String)
+                    {
+                        string s = el.GetString() ?? "";
+                        if (s.Length > 0) official.Add(s);
+                    }
+                    else if (el.ValueKind == JsonValueKind.Object && el.TryGetProperty("id", out var idv) && idv.ValueKind == JsonValueKind.String)
+                    {
+                        string s = idv.GetString() ?? "";
+                        if (s.Length > 0) official.Add(s);
+                    }
+                }
+                if (offDoc.RootElement.ValueKind == JsonValueKind.Array)
+                    foreach (var e in offDoc.RootElement.EnumerateArray()) AddOfficial(e);
+                else if (offDoc.RootElement.ValueKind == JsonValueKind.Object
+                         && offDoc.RootElement.TryGetProperty("plugins", out var pl) && pl.ValueKind == JsonValueKind.Array)
+                    foreach (var e in pl.EnumerateArray()) AddOfficial(e);
+                }
+            }
+            catch { }
+
+            var ids = filesByPlugin.Keys.ToList();
+            var results = new MarketPlugin?[ids.Count];
+            using var sem = new SemaphoreSlim(8);
+            var tasks = new List<Task>(ids.Count);
+            for (int i = 0; i < ids.Count; i++)
+            {
+                int idx = i;
+                string id = ids[i];
+                tasks.Add(Task.Run(async () =>
+                {
+                    await sem.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        string txt = await GhGetStringAsync(DaozaiRawBase + "plugins/" + Uri.EscapeDataString(id) + "/plugin.json");
+                        using var pd = JsonDocument.Parse(txt);
+                        var p = pd.RootElement;
+                        string pid = p.TryGetProperty("id", out var idv) && idv.ValueKind == JsonValueKind.String ? idv.GetString() ?? id : id;
+                        if (pid.Length == 0) pid = id;
+                        var mp = new MarketPlugin
+                        {
+                            Id = pid,
+                            Name = p.TryGetProperty("name", out var nv) && nv.ValueKind == JsonValueKind.String ? StripInvisible(nv.GetString() ?? "") : id,
+                            Author = p.TryGetProperty("author", out var av) && av.ValueKind == JsonValueKind.String ? StripInvisible(av.GetString() ?? "") : "",
+                            Version = p.TryGetProperty("version", out var vv) && vv.ValueKind == JsonValueKind.String ? vv.GetString() ?? "" : "",
+                            Desc = p.TryGetProperty("description", out var dv) && dv.ValueKind == JsonValueKind.String ? StripInvisible(dv.GetString() ?? "") : "",
+                            IsZip = true,
+                            IsDaozai = true,
+                            Official = official.Contains(pid) || official.Contains(id),
+                            DaozaiFiles = filesByPlugin[id],
+                        };
+                        if (mp.Name.Length == 0) mp.Name = id;
+                        mp.FileName = $"plugin-{mp.Id}-{mp.Version}.zip";
+                        mp.FileUrl = DaozaiZipBase + mp.FileName;
+                        results[idx] = mp;
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Warn($"[Market] 读取岛仔插件元数据失败 {id}: {ex.Message}");
+                    }
+                    finally { sem.Release(); }
+                }));
+            }
+            await Task.WhenAll(tasks);
+            return results.Where(x => x != null).Select(x => x!).OrderByDescending(x => x.Official)
+                .ThenBy(x => x.Name, StringComparer.CurrentCulture).ToList();
+        }
+
+        private static List<MarketPlugin> ParseDaozaiCatalog(string json)
+        {
+            var list = new List<MarketPlugin>();
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("plugins", out var plugins) || plugins.ValueKind != JsonValueKind.Array)
+                return list;
+
+            foreach (var p in plugins.EnumerateArray())
+            {
+                string id = p.TryGetProperty("id", out var idv) ? idv.GetString() ?? "" : "";
+                string version = p.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+                if (id.Length == 0 || version.Length == 0) continue;
+
+                var mp = new MarketPlugin
+                {
+                    Id = id,
+                    Name = p.TryGetProperty("name", out var name) ? StripInvisible(name.GetString() ?? "") : id,
+                    Author = p.TryGetProperty("author", out var author) ? StripInvisible(author.GetString() ?? "") : "",
+                    Version = version,
+                    IsZip = true,
+                    IsDaozai = true,
+                    FileName = $"plugin-{id}-{version}.zip",
+                    FileUrl = DaozaiZipBase + $"plugin-{id}-{version}.zip",
+                    Sha256 = p.TryGetProperty("sha256", out var sh) ? sh.GetString() ?? "" : "",
+                };
+                if (p.TryGetProperty("presentation", out var pres) && pres.ValueKind == JsonValueKind.Object)
+                {
+                    mp.Desc = pres.TryGetProperty("description", out var d) ? StripInvisible(d.GetString() ?? "") : "";
+                    mp.Updated = pres.TryGetProperty("updated_on", out var u) ? u.GetString() ?? "" : "";
+                    mp.Official = pres.TryGetProperty("official", out var off) && off.ValueKind == JsonValueKind.True;
+                    if (pres.TryGetProperty("maintainer", out var mt) && mt.ValueKind == JsonValueKind.String)
+                        mp.Author += " · 维护 " + mt.GetString();
+                }
+                list.Add(mp);
+            }
+            return list;
+        }
+
+        /// <summary>岛仔兼容插件 ↔ 已安装的 JS 兼容层条目（按包 id 精确匹配）。</summary>
+        private static JsCompatEntry? MatchLocalDaozai(MarketPlugin mp)
+        {
+            foreach (var e in JsCompatService.Instance.Entries)
+                if (e.Package is { } pkg && string.Equals(pkg.Id, mp.Id, StringComparison.OrdinalIgnoreCase)) return e;
+            return null;
         }
 
         private static List<MarketPlugin> ParseMarket(string json)
@@ -1239,6 +1494,14 @@ namespace NotchPeninsula
             return CompareVersions(mp.Version, local.Version) > 0 ? "更新" : "重装";
         }
 
+        private static string MarketInstallLabelDaozai(MarketPlugin mp, JsCompatEntry? local)
+        {
+            if (local == null) return "下载";
+            if (!local.Enabled) return "启用";
+            if (local.Package.Version.Length == 0) return "重装";
+            return CompareVersions(mp.Version, local.Package.Version) > 0 ? "更新" : "重装";
+        }
+
         // ---- 可更新统计（侧栏「插件市场」角标 + 一键更新按钮共用同一套判据）----
         //   判据与行内「更新」按钮严格一致：已安装、在跑、本地版本可解析、市场版本更新。
         //   计数带脏标记：MatchLocalPlugin 全量跑一遍有字符串归一化开销，不能每帧算。
@@ -1266,6 +1529,15 @@ namespace NotchPeninsula
 
         private bool IsUpdatable(MarketPlugin mp)
         {
+            // 岛仔兼容插件：按 JS 兼容层的本地条目判断（启用中 + 本地版本可解析 + 市场版本更高）。
+            if (mp.IsDaozai)
+            {
+                var dz = MatchLocalDaozai(mp);
+                if (dz?.Package == null || !dz.Enabled) return false;
+                if (dz.Package.Version.Length == 0) return false;
+                if (IsNpsTooOld(mp, out _)) return false;
+                return CompareVersions(mp.Version, dz.Package.Version) > 0;
+            }
             var local = MatchLocalPlugin(mp);
             if (local == null || PluginManager.Instance.IsDisabled(local)) return false;
             if (local.Version.Length == 0) return false;
@@ -1566,6 +1838,7 @@ namespace NotchPeninsula
         private void StartMarketInstall(MarketPlugin mp, bool ignoreMinVersion = false)
         {
             if (_marketBusyId.Length > 0) return;   // 同一时刻只允许一个下载任务
+            if (mp.IsDaozai) { StartDaozaiInstall(mp); return; }
 
             // 市场清单同样只认 dll / zip；坏条目在下载前就挡掉，别把 exe 之类的文件拖进 plugins。
             if (!PluginManager.IsSupportedImportFile(mp.FileName))
@@ -1641,6 +1914,215 @@ namespace NotchPeninsula
                     PostAsyncRerender();
                 }
             });
+        }
+
+        /// <summary>岛仔兼容源安装：从 GitHub（gh-proxy 加速）直接下载插件目录文件到 plugins/js/&lt;id&gt;/，不打 zip。</summary>
+        private void StartDaozaiInstall(MarketPlugin mp)
+        {
+            var local = MatchLocalDaozai(mp);
+            if (local != null && !local.Enabled)
+            {
+                JsCompatService.Instance.SetEnabled(local.Id, true);
+                SetMarketHint($"{mp.Name} 已启用", false);
+                Render();
+                return;
+            }
+
+            _marketBusyId = mp.Id;
+            Logger.Info($"[Market] 开始安装岛仔插件 {mp.Name}（{mp.Id} v{mp.Version}，{mp.FileName}）");
+            PostAsyncRerender();
+            Task.Run(async () =>
+            {
+                bool ok = false;
+                try
+                {
+                    string err = await InstallDaozaiOfficialZipAsync(mp);
+                    ok = err.Length == 0;
+                    if (ok)
+                    {
+                        _marketPendingHint = "";
+                        _marketPendingHintIsError = false;
+                        Logger.Info($"[Market] 岛仔插件安装完成 {mp.Name}（{mp.Id}）");
+                    }
+                    else
+                    {
+                        _marketPendingHint = err;
+                        _marketPendingHintIsError = true;
+                        _marketPendingPluginName = mp.Name;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("[Market] 安装岛仔插件失败", ex);
+                    _marketPendingHint = $"安装 {mp.Name} 失败：{ex.Message}";
+                    _marketPendingHintIsError = true;
+                    _marketPendingPluginName = mp.Name;
+                }
+                finally
+                {
+                    _marketBusyId = "";
+                    _marketPendingHintDone = true;
+                    _marketPendingRateIndex = -1;
+                    PostAsyncRerender();
+                }
+            });
+        }
+
+        private static readonly string[] GhProxyMirrors =
+        {
+            "https://edgeone.gh-proxy.org/",
+            "https://gh-proxy.org/",
+        };
+
+        /// <summary>
+        /// 按岛仔官方实现安装：从 Gitee 镜像仓 stable/ 下载官方发布的 plugin-&lt;id&gt;-&lt;version&gt;.zip
+        /// （国内源，无需本地打包），校验 catalog 里的 SHA-256 后交给兼容层导入并启用。返回空串 = 成功。
+        /// </summary>
+        private async Task<string> InstallDaozaiOfficialZipAsync(MarketPlugin mp)
+        {
+            try
+            {
+                string dlDir = Path.Combine(Path.GetTempPath(), "NotchPeninsula", "market", "dz_" + mp.Id);
+                Directory.CreateDirectory(dlDir);
+                string tempFile = Path.Combine(dlDir, mp.FileName);
+                using (var resp = await _marketHttp.GetAsync(mp.FileUrl, HttpCompletionOption.ResponseHeadersRead))
+                {
+                    resp.EnsureSuccessStatusCode();
+                    await using var src = await resp.Content.ReadAsStreamAsync();
+                    await using var dst = File.Create(tempFile);
+                    await src.CopyToAsync(dst);
+                }
+                if (mp.Sha256.Length > 0)
+                {
+                    using var fs = File.OpenRead(tempFile);
+                    string hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(fs));
+                    if (!string.Equals(hash, mp.Sha256, StringComparison.OrdinalIgnoreCase))
+                        return "安装包 SHA-256 校验失败";
+                }
+                var (ok, msg) = JsCompatService.Instance.Import(tempFile);
+                if (!ok) return msg;
+                var fresh = MatchLocalDaozai(mp);
+                if (fresh != null && !fresh.Enabled) JsCompatService.Instance.SetEnabled(fresh.Id, true);
+                return "";
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("[Market] 岛仔插件下载失败", ex);
+                return ex.Message;
+            }
+        }
+
+        // 镜像并发竞速：两个 ghproxy 同时请求，谁先成功用谁（慢的那个不再拖住整次下载）。
+        private static async Task<string?> TryGhGetStringAsync(string proxyUrl)
+        {
+            try
+            {
+                using var resp = await _marketHttp.GetAsync(proxyUrl);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadAsStringAsync();
+            }
+            catch { return null; }
+        }
+
+        private static async Task<byte[]?> TryGhGetBytesAsync(string proxyUrl)
+        {
+            try
+            {
+                using var resp = await _marketHttp.GetAsync(proxyUrl);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadAsByteArrayAsync();
+            }
+            catch { return null; }
+        }
+
+        private async Task<string> GhGetStringAsync(string originalUrl)
+        {
+            var tasks = GhProxyMirrors.Select(m => TryGhGetStringAsync(m + originalUrl)).ToList();
+            while (tasks.Count > 0)
+            {
+                var done = await Task.WhenAny(tasks);
+                tasks.Remove(done);
+                string? text = await done;
+                if (text != null) return text;
+            }
+            throw new InvalidOperationException("GitHub 加速下载不可用");
+        }
+
+        private async Task<byte[]> GhGetBytesAsync(string originalUrl)
+        {
+            var tasks = GhProxyMirrors.Select(m => TryGhGetBytesAsync(m + originalUrl)).ToList();
+            while (tasks.Count > 0)
+            {
+                var done = await Task.WhenAny(tasks);
+                tasks.Remove(done);
+                byte[]? data = await done;
+                if (data != null) return data;
+            }
+            throw new InvalidOperationException("GitHub 加速下载不可用");
+        }
+
+        /// <summary>
+        /// 岛仔兼容插件安装：按文件清单从 GitHub raw（gh-proxy 加速）直接下载到
+        /// plugins/js/&lt;id&gt;/ 目录 → JsCompatService.Rescan（兼容层本来就支持目录形态包，无需再打 zip）。
+        /// </summary>
+        private async Task<string> InstallDaozaiFromGithubAsync(MarketPlugin mp)
+        {
+            // 快索引（catalog.json）不带文件清单：安装时经 ghproxy 问一次 GitHub Contents API 拿该插件目录的文件名。
+            if (mp.DaozaiFiles.Count == 0)
+            {
+                string listing = await GhGetStringAsync(DaozaiApiRepo + "/contents/plugins/" + Uri.EscapeDataString(mp.Id) + "?ref=main");
+                using var ldoc = JsonDocument.Parse(listing);
+                if (ldoc.RootElement.ValueKind != JsonValueKind.Array) return "GitHub 上找不到该岛仔插件目录";
+                foreach (var f in ldoc.RootElement.EnumerateArray())
+                {
+                    if (!f.TryGetProperty("type", out var tp) || tp.GetString() != "file") continue;
+                    string name = f.TryGetProperty("name", out var nv) ? nv.GetString() ?? "" : "";
+                    if (name.Length > 0) mp.DaozaiFiles.Add(name);
+                }
+            }
+            if (mp.DaozaiFiles.Count == 0) return "插件文件清单为空，请刷新后重试";
+            string root = JsCompatService.Instance.RootDir;
+            Directory.CreateDirectory(root);
+
+            // 同 id 旧包（文件或目录形态）先移除，避免同 id 两份。
+            if (MatchLocalDaozai(mp) != null) JsCompatService.Instance.Remove(mp.Id);
+            string target = Path.Combine(root, mp.Id);
+            if (Directory.Exists(target)) Directory.Delete(target, true);
+            Directory.CreateDirectory(target);
+
+            string prefix = DaozaiRawBase + "plugins/" + Uri.EscapeDataString(mp.Id) + "/";
+            // 文件并发下载（4 路）；文档 / 封面不参与运行，跳过以节省请求。
+            using var dlSem = new SemaphoreSlim(4);
+            var dlTasks = new List<Task>();
+            foreach (string rel in mp.DaozaiFiles)
+            {
+                if (rel.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                    || rel.Equals("cover.png", StringComparison.OrdinalIgnoreCase)) continue;
+                string fileName = rel;
+                dlTasks.Add(Task.Run(async () =>
+                {
+                    await dlSem.WaitAsync();
+                    try
+                    {
+                        byte[] data = await GhGetBytesAsync(prefix + Uri.EscapeDataString(fileName));
+                        await File.WriteAllBytesAsync(Path.Combine(target, fileName), data);
+                    }
+                    finally { dlSem.Release(); }
+                }));
+            }
+            await Task.WhenAll(dlTasks);
+
+            JsCompatService.Instance.Rescan();
+            var fresh = MatchLocalDaozai(mp);
+            if (fresh == null)
+            {
+                try { Directory.Delete(target, true); } catch { }
+                return "已下载但兼容层未能识别该插件";
+            }
+            if (fresh.Package.LoadError.Length > 0)
+                return "已安装但加载失败：" + fresh.Package.LoadError;
+            if (!fresh.Enabled) JsCompatService.Instance.SetEnabled(fresh.Id, true);
+            return "";
         }
 
         private string _marketPendingHint = "";
@@ -1940,6 +2422,15 @@ namespace NotchPeninsula
 
         private void UninstallMarketPlugin(MarketPlugin mp)
         {
+            if (mp.IsDaozai)
+            {
+                var dz = MatchLocalDaozai(mp);
+                if (dz == null) return;
+                var (ok, msg) = JsCompatService.Instance.Remove(mp.Id);
+                if (!ok) SetMarketHint(msg, true);
+                else { InvalidateMarketUpdateCount(); Render(); }
+                return;
+            }
             var local = MatchLocalPlugin(mp);
             if (local == null) return;   // 理论上到不了（按钮置灰），兜一层
             OpenUninstallDialog(local, fromMarket: true);

@@ -568,7 +568,7 @@ namespace NotchPeninsula
             if (material != _loggedMaterial)
             {
                 _loggedMaterial = material;
-                string name = material switch { 4 => "液态玻璃重制版", 3 => "插件背景", 2 => "液态玻璃", 1 => "亚克力", _ => "实体" };
+                string name = material switch { 4 => "液态玻璃", 3 => "插件背景", 2 => "旧版液态玻璃（已下线）", 1 => "亚克力", _ => "实体" };
                 Logger.Info($"[背景材质] 材质={name}  主题={(isLight ? "浅" : "深")}");
             }
             var baseBg = isLight ? SKColors.White : SKColors.Black;
