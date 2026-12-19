@@ -813,7 +813,6 @@ namespace NotchPeninsula
             }
             else if (_awarenessToggleHovered)
             {
-                if (Renderer.SilentActive) return;   // 静默模式强制关闭，不允许改
                 SystemAwareness.UserEnabled = !SystemAwareness.UserEnabled;
                 Program.SaveSetting("SystemAwarenessEnabled", SystemAwareness.UserEnabled ? 1 : 0);
                 if (!SystemAwareness.UserEnabled) SystemAwareness.Clear();
@@ -837,9 +836,9 @@ namespace NotchPeninsula
             }
             else if (_selectedTab == 0 && _animLevelHovered >= 0)
             {
-                // 动画档位：立刻生效并持久化；性能档下各处时长经 AnimationProfile 一帧走完。
-                AnimationProfile.Level = _animLevelHovered;
-                Program.SaveSetting(AnimationProfile.SettingKey, AnimationProfile.Level);
+                // 开场动画选项：只改开场分镜，立刻生效并持久化；其它动画保持默认、不受影响。
+                AnimationProfile.IntroLevel = _animLevelHovered;
+                Program.SaveSetting(AnimationProfile.SettingKey, AnimationProfile.IntroLevel);
                 Render();
             }
             else if (_mediaToggleHovered)

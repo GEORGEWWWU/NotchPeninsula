@@ -22,7 +22,10 @@ public static class MspNotchBridge
     private static readonly Preset LocalSoftware = new(
         Name: "LOCAL_SOFTWARE",
         Discovery: new HashSet<string> { "directory" },   // 扫描共享目录，看得见别人
-        Presence: new HashSet<string> { "directory" },   // 把自己写进共享目录
+        // 宣告（把自己写进共享目录）由我们的 MspDirectoryPresence 负责，不用 SDK 的 DirectoryWrite：
+        // 它的续约任务是 fire-and-forget，被 DirectoryScan 读文件撞上时异常会逸出成「未观察的 Task 异常」，
+        // 续约任务也随之死掉。详见 Msp/MspDirectoryPresence.cs。
+        Presence: new HashSet<string>(),
         Transports: new HashSet<string> { "tcp" },
         Patterns: new HashSet<string> { "msp/request-reply", "msp/publish-subscribe" },
         PrimaryTransport: "tcp",
@@ -50,6 +53,7 @@ public static class MspNotchBridge
     private static readonly TimeSpan DefaultDuration = TimeSpan.FromSeconds(6);
 
     private static MspNode? _node;
+    private static MspDirectoryPresence? _presence;
     private static DateTime _startedAt;
 
     private static Action<ToastNotice>? _onSystemNotification;
@@ -89,6 +93,21 @@ public static class MspNotchBridge
             AttachHostEvents();
             node.Start();
 
+            // 目录在线宣告：格式 / 周期与 SDK 的 DirectoryWrite 完全一致，但写入失败会重试、不会抛崩。
+            if (node.Endpoint != null)
+            {
+                try
+                {
+                    _presence = new MspDirectoryPresence(NodeId, nodesDir);
+                    _presence.Start(node.Endpoint);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"[MSP] 目录宣告启动失败（节点仍可被直连）: {ex.Message}");
+                    _presence = null;
+                }
+            }
+
             _node = node;
             Logger.Info($"[MSP] 原生接入已启动：节点 {NodeId}（预设 {LocalSoftware.Name}，"
                         + $"发现+宣告 + 两模式 + pub/sub/req/rep，{node.Endpoint?.ToString() ?? "未宣告"}）");
@@ -112,6 +131,10 @@ public static class MspNotchBridge
 
         try { node?.Stop(); }
         catch (Exception ex) { Logger.Warn($"[MSP] 节点停止失败: {ex.Message}"); }
+
+        try { _presence?.Stop(); }
+        catch (Exception ex) { Logger.Warn($"[MSP] 目录宣告撤下失败: {ex.Message}"); }
+        _presence = null;
 
         if (node != null) Logger.Info("[MSP] 原生接入已停止");
 

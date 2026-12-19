@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -219,10 +219,10 @@ namespace NotchPeninsula
         // 动画一拍的间隔。15 而不是 16：系统默认 tick 是 15.625ms，16ms 会被向上取整成 2 个 tick
         // （≈31ms → 32FPS）；15 落在 1 个 tick 内，动画期间抬了 timeBeginPeriod 就是 ~15ms。
         private const int ANIM_TICK_MS = 15;
-        // 分镜期节拍：目标 60fps。整窗只画一层深色底 + 几个字，一帧实测 1.5~2ms，60fps 也就 10% 单核。
-        // 不能再图省 CPU 降到 33ms：Sleep 偶尔被系统多塞一个 tick（实测 47ms），
-        // 30fps 的时候每几帧顿一下，字在动的时候一眼就能看出来。
-        private const int INTRO_TICK_MS = 16;
+        // 分镜期节拍：严格 60Hz，用 Stopwatch 的小数毫秒绝对时间表排帧（16.666…ms）。
+        // 以前是固定 16ms = 62.5fps，和 60Hz 刷新对不齐，每 24 帧左右就多一帧被 DWM 丢掉 ——
+        // 匀速运动里隔一会儿顿一下。整窗只画一层深色底 + 几个字，60fps 的单核占用是可接受的。
+        private const double INTRO_TICK_HZ = 60.0;
 
         private const float DISPLAY_HOVER_EASE = 0.35f;   // 每拍向目标靠拢的比例（指数缓出）
 
@@ -496,12 +496,12 @@ namespace NotchPeninsula
 
         private const float FONT_CARD_Y = MSP_CARD_Y + TOGGLE_CARD_H + CARD_GAP;
 
-        // 动画档位卡：字体卡下方，左列最后一张。三档分段（效果 / 默认 / 性能）。
+        // 动画选项卡：字体卡下方，左列最后一张。三档分段（完整 / 默认 / 性能），只管开场分镜。
         private const float ANIM_CARD_Y = FONT_CARD_Y + TOGGLE_CARD_H + CARD_GAP;
-        private const float ANIM_SEG_W = 240f;   // 三格各 80px：容得下「效果为主 / 性能为主」整四个字
+        private const float ANIM_SEG_W = 240f;   // 三格各 80px：完整 / 默认 / 性能
         private const float ANIM_SEG_H = 30f;
         private float AnimSegX => LeftColumnRight - 16f - ANIM_SEG_W;
-        private static readonly string[] AnimLevelLabels = ["效果为主", "默认", "性能为主"];
+        private static readonly string[] AnimLevelLabels = ["完整", "默认", "性能"];
 
         // 提权自启：内嵌在「开机自启」卡标题行的一枚圆形单选（开关左侧），仅管理员运行时可见。
         private const float ELEVATED_RADIO_D = 13f;      // 圆点直径

@@ -296,8 +296,7 @@ namespace NotchPeninsula
                     newToastToggleHovered = true;
 
                 // 系统感知通知开关（通知卡下方附加卡）
-                if (!Renderer.SilentActive
-                    && x >= WIDTH - 80 && x <= WIDTH - 30
+                if (x >= WIDTH - 80 && x <= WIDTH - 30
                     && y >= TITLE_BAR_HEIGHT + AWARENESS_CARD_Y + ROW_ANCHOR_Y - TOGGLE_TRACK_H / 2f
                     && y <= TITLE_BAR_HEIGHT + AWARENESS_CARD_Y + ROW_ANCHOR_Y + TOGGLE_TRACK_H / 2f)
                     newAwarenessToggleHovered = true;

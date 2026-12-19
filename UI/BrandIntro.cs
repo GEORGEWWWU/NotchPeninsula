@@ -149,8 +149,8 @@ namespace NotchPeninsula
         {
             if (w < 64f || h < 64f) { Logger.Info("[分镜基准] 尺寸无效"); return; }
 
-            int saved = AnimationProfile.Level;
-            AnimationProfile.Level = AnimationProfile.Effects;   // 必须走完整版（含全称）
+            int saved = AnimationProfile.IntroLevel;
+            AnimationProfile.IntroLevel = AnimationProfile.Effects;   // 必须走完整版（含全称）
             try
             {
                 WarmUp(w, h);
@@ -248,7 +248,7 @@ namespace NotchPeninsula
             }
             finally
             {
-                AnimationProfile.Level = saved;
+                AnimationProfile.IntroLevel = saved;
             }
         }
 
@@ -260,9 +260,18 @@ namespace NotchPeninsula
         private const float P_EXIT = 0.93f;    // 开始整体退场
         private const float P_ADMIN = 0.10f;   // 管理员提示语「挤上来」占用的时间比例
 
-        private static float Ease(float t) => t <= 0 ? 0 : t >= 1 ? 1 : 1f - MathF.Pow(1f - t, 3f);
         private static float Clamp01(float t) => t < 0 ? 0 : t > 1 ? 1 : t;
         private static float Lerp(float a, float b, float k) => a + (b - a) * k;
+        /// <summary>
+        /// 五段共用同一条 smootherstep（首尾速度、加速度都为 0）。
+        /// 以前是 ease-out cubic：每段都「最大速度起步 → 急停」，段与段交界处速度从 0 猛跳回 3，
+        /// 观感就是一顿一顿。换成一阶、二阶导都连续的曲线后，每个交接点都没有速度 / 加速度突变。
+        /// </summary>
+        private static float Ease(float t)
+        {
+            t = Clamp01(t);
+            return t * t * t * (t * (t * 6f - 15f) + 10f);
+        }
 
         private const float TextGroupGap = 11f;   // 品牌行与说明行之间的呼吸间隙
 
@@ -368,8 +377,8 @@ namespace NotchPeninsula
             float cx = w / 2f, cy = h / 2f;
             float logoSize = MathF.Min(h * 0.22f, 156f);
 
-            // 只有「效果为主」才铺全称；默认档直接落到 NPS 缩写，跳过揭字与高亮。
-            bool full = AnimationProfile.Level == 0;
+            // 只有「完整」档才铺全称；默认档直接落到 NPS 缩写，跳过揭字与高亮。
+            bool full = AnimationProfile.BrandIntroFull;
 
             // 全程收尾淡出：最后一段整体退场
             float exitAlpha = FadeAlpha(t);
@@ -397,9 +406,11 @@ namespace NotchPeninsula
             float textX = endX + logoSize + gap;      // 组合态文字左缘
 
             // ── 双行文字 + 分隔线：打包成紧凑一组，整体相对图标垂直居中 ──
-            float blockTop = cy - logoSize / 2f;
-            float blockBottom = cy + logoSize / 2f;
-            TextGroup(cy, baseSize, out float brandBaseline, out float dividerY, out float noteBaseline);
+            TextGroup(cy, baseSize, out float groupBrandBaseline, out float dividerY, out float noteBaseline);
+            // 有管理员说明行时是「品牌行 + 分隔线 + 说明行」两行一组，基线由整组决定；
+            // 没有说明行时不能沿用两行组的基线 —— 那样文字会整体偏上（实测 NPS 墨迹中心比图标高 24px）。
+            // 此时按字形实际墨迹的上下界，把品牌行垂直居中到图标中心。
+            float brandBaseline = adminFinale ? groupBrandBaseline : cy - _inkMidBase;
             // 拉丁字形的左侧留白（bearing）比中文大，说明文字要跟着品牌字的「墨迹」左缘走才对得齐
             float noteX = textX + _inkLeftBase;
 
@@ -452,7 +463,8 @@ namespace NotchPeninsula
             float shortIconX = cx - shortComboW / 2f;
             float shortTextX = shortIconX + iconFinal + shortGap;
 
-            TextGroup(cy, shortSize, out float finalBrandBase, out float finalDividerY, out float finalNoteBase);
+            TextGroup(cy, shortSize, out float finalGroupBrandBase, out float finalDividerY, out float finalNoteBase);
+            float finalBrandBase = adminFinale ? finalGroupBrandBase : cy - _inkMidShort;
 
             // 图标、两行基线、文字列左右缘全部同步插值，任何一处都不许跳变
             float iconX = Lerp(endX, shortIconX, morph);
@@ -466,9 +478,12 @@ namespace NotchPeninsula
             // 图标：位置与尺寸一起插值
             DrawLogo(canvas, logo, iconX, cy - iconDrawSize / 2f, iconDrawSize, exitAlpha);
 
-            // 第一行：其余字母原地渐隐，只有 N/P/S 滑到简称位置并放大
+            // 第一行：其余字母原地渐隐，只有 N/P/S 滑到简称位置并放大。
+            // 默认档跳过揭字与高亮：NPS 在形变起点由淡入接管（appear 0→1），不能一帧硬蹦出来。
+            float appear = full ? 1f : Ease(Clamp01(morph / 0.28f));
             DrawMorphText(canvas, textX, shortTextX, brandBaseline, finalBrandBase,
-                baseSize, shortSize, morph, exitAlpha, hideTail: !full);
+                baseSize, shortSize, morph, exitAlpha, hideTail: !full, appear: appear,
+                sStartGrow: full ? SGrow : 1f);
 
             // 第二行：说明文字左对齐 colX（形变期间始终常显，不淡出也不跳位）
             if (adminFinale)
@@ -497,6 +512,8 @@ namespace NotchPeninsula
         private static readonly float[] BasePrefix = new float[Glyphs.Length];
         private static float _advBaseSize = -1f;
         private static float _wordWBase, _inkLeftBase;
+        /// <summary>字形墨迹的垂直中点相对基线的偏移（负值 = 基线上方）。用来把单行品牌字与图标居中对齐。</summary>
+        private static float _inkMidBase, _inkMidShort;
 
         /// <summary>高亮段末尾「s 长成 S」的放大倍数；收拢段的起点必须接住同一个值。</summary>
         private const float SGrow = 1.15f;
@@ -518,6 +535,7 @@ namespace NotchPeninsula
             var bounds = new SKRect();
             _wordWBase = TextPaint.MeasureText(Word, ref bounds);
             _inkLeftBase = bounds.Left;
+            _inkMidBase = (bounds.Top + bounds.Bottom) * 0.5f;
             _advBaseSize = size;
         }
 
@@ -543,6 +561,7 @@ namespace NotchPeninsula
             var bounds = new SKRect();
             TextPaint.MeasureText(Short, ref bounds);
             _inkLeftShort = bounds.Left;
+            _inkMidShort = (bounds.Top + bounds.Bottom) * 0.5f;
             _advShortSize = size;
         }
 
@@ -671,7 +690,7 @@ namespace NotchPeninsula
         /// </summary>
         private static void DrawMorphText(SKCanvas canvas, float fromX, float toX,
             float fromBaseline, float toBaseline, float fromSize, float toSize, float morph, float alpha,
-            bool hideTail = false)
+            bool hideTail = false, float appear = 1f, float sStartGrow = SGrow)
         {
             EnsureBaseMetrics(fromSize);
             EnsureShortMetrics(toSize);
@@ -694,20 +713,23 @@ namespace NotchPeninsula
                 }
             }
 
+            float markA = alpha * Clamp01(appear);
+            if (markA <= 0.02f) return;
+
             // N / P / S：位置插值 + 矩阵缩放。
             // 字号全程钉在 toSize，放大靠 canvas.Scale —— 换字号会让字形按新尺寸重新光栅化，
             // 收拢段每帧换一次就等于每帧重烧三个大字，那一下卡顿正是这么来的。
             TextPaint.Typeface = FontConfig.Bold;
             TextPaint.TextSize = toSize;
             TextPaint.Color = new SKColor(Accent.Red, Accent.Green, Accent.Blue,
-                (byte)Math.Clamp(255 * alpha, 0, 255));
+                (byte)Math.Clamp(255 * markA, 0, 255));
 
             float markBaseline = Lerp(fromBaseline, toBaseline, morph);
             float tx = toX;
             for (int j = 0; j < Glyphs_Short.Length; j++)
             {
                 int i = MarkIndex[j];
-                float fromDrawSize = fromSize * (j == 2 ? SGrow : 1f);
+                float fromDrawSize = fromSize * (j == 2 ? sStartGrow : 1f);
                 float scale = Lerp(fromDrawSize, toSize, morph) / toSize;
                 float px = Lerp(fromX + BasePrefix[i], tx, morph);
 

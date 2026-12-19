@@ -48,8 +48,8 @@ namespace NotchPeninsula
                     foreach (var cat in SystemAwareness.BuiltinCategories)
                         SystemAwareness.SetCategoryEnabledSilent(cat.Key,
                             (int)key.GetValue("AwarenessBuiltin_" + cat.Key, 1) != 0);
-                    // 动画档位：缺省 1（默认档），老版本升级上来动画观感不变。
-                    AnimationProfile.Level = (int)key.GetValue(AnimationProfile.SettingKey, AnimationProfile.Default);
+                    // 开场动画选项：0 完整 / 1 默认 / 2 性能（只控制开场分镜，不影响其它动画）。
+                    AnimationProfile.IntroLevel = (int)key.GetValue(AnimationProfile.SettingKey, AnimationProfile.Default);
                     // 提权自启偏好（仅管理员运行时生效）：普通运行忽略此值，维持 HKCU\Run。
                     AdminHelper.ElevatedAutoStartRequested = (int)key.GetValue("ElevatedAutoStart", 0) != 0;
                     // 自启对账（后台做）：补建丢失的提权任务 / 清掉多余的 Run 项。
@@ -376,6 +376,7 @@ namespace NotchPeninsula
 
             TaskScheduler.UnobservedTaskException += (_, e) =>
             {
+                e.SetObserved();   // 已记录在案，别让 finalizer 再抛一次
                 Logger.Error("[崩溃] 未观察的 Task 异常", e.Exception);
                 Logger.Flush(500);
                 Diagnostics.WriteCrash("未观察的 Task 异常", e.Exception, terminating: false);

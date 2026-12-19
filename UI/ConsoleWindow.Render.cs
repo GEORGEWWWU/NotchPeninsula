@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SkiaSharp;
 using NotchPeninsula.Plugins;
 
@@ -436,21 +437,47 @@ namespace NotchPeninsula
                 // 按**绝对时间**排帧，而不是「睡固定时长再发」：
                 // Sleep 偶尔会被系统多塞一个 15.6ms tick（实测 33ms 请求跑出 47ms），
                 // 固定睡眠会把这 14ms 一直累积下去，动画每几帧顿一次；累积到相位里就自己补回来。
-                long next = Environment.TickCount64;
+                long nextMs = Environment.TickCount64;
+                double nextTs = Stopwatch.GetTimestamp();
+                bool hiRes = false;
                 while (true)
                 {
                     lock (_animSync) { if (!_animWant) { _animThread = null; return; } }
 
-                    int interval = _introTickSlow ? INTRO_TICK_MS : ANIM_TICK_MS;
-                    next += interval;
+                    // 分镜期走 60Hz 高精度排程；其余动画照旧 15ms 的毫秒节拍。
+                    bool useHiRes = _introTickSlow;
+                    if (useHiRes != hiRes)
+                    {
+                        hiRes = useHiRes;
+                        if (hiRes) nextTs = Stopwatch.GetTimestamp();
+                        else nextMs = Environment.TickCount64;
+                    }
 
-                    // 分段睡到最后期限：一次 Sleep 整段会被 tick 粒度向上取整，拆开就能贴着目标时刻醒。
-                    long wait;
-                    while ((wait = next - Environment.TickCount64) > 0)
-                        Thread.Sleep((int)Math.Min(wait, 4));
+                    if (hiRes)
+                    {
+                        double step = Stopwatch.Frequency / INTRO_TICK_HZ;
+                        nextTs += step;
+                        long waitTicks;
+                        while ((waitTicks = (long)nextTs - Stopwatch.GetTimestamp()) > 0)
+                        {
+                            double waitMs = waitTicks * 1000.0 / Stopwatch.Frequency;
+                            if (waitMs >= 1.5) Thread.Sleep((int)(waitMs - 0.5));
+                            else Thread.SpinWait(120);   // 最后不到 1ms：自旋对准，避免 Sleep 粒度把帧距抖成 17/15
+                        }
+                        // 落后超过两帧说明被别的活抢占了，重置相位 —— 不能连发一串补帧。
+                        if (Stopwatch.GetTimestamp() - nextTs > step * 2.0) nextTs = Stopwatch.GetTimestamp();
+                    }
+                    else
+                    {
+                        nextMs += ANIM_TICK_MS;
 
-                    // 落后超过两帧说明被别的活抢占了，重置相位 —— 不能连发一串补帧。
-                    if (Environment.TickCount64 - next > interval * 2) next = Environment.TickCount64;
+                        // 分段睡到最后期限：一次 Sleep 整段会被 tick 粒度向上取整，拆开就能贴着目标时刻醒。
+                        long wait;
+                        while ((wait = nextMs - Environment.TickCount64) > 0)
+                            Thread.Sleep((int)Math.Min(wait, 4));
+
+                        if (Environment.TickCount64 - nextMs > ANIM_TICK_MS * 2) nextMs = Environment.TickCount64;
+                    }
 
                     Win32.PostMessage(_hwnd, WM_ANIM_TICK, IntPtr.Zero, IntPtr.Zero);
                 }
@@ -743,11 +770,11 @@ namespace NotchPeninsula
             // ── 行 1：总开关 ──
             DrawToggleRow(canvas, TOAST_ROW1_Y, "系统消息通知", "允许在刘海中显示Windows系统的Toast消息", NotchWindow.IsToastEnabled, _toastToggleHovered, textLeft: RightColumnText);
 
-            // 附加选项：系统感知通知（通知卡下方独立卡，静默模式下自动关闭）
+            // 附加选项：系统感知通知（通知卡下方独立卡；静默模式下与普通消息通知一样照常弹出）
             DrawToggleCard(canvas, AWARENESS_CARD_Y, "系统感知通知",
-                Renderer.SilentActive ? "静默模式已关闭此功能" : "音量 / 输入法 / U盘 / Wi-Fi / 电源变化时上岛",
-                SystemAwareness.EffectiveEnabled, _awarenessToggleHovered,
-                disabled: Renderer.SilentActive, rightColumn: true);
+                "音量 / 输入法 / U盘 / Wi-Fi / 电源变化时上岛",
+                SystemAwareness.UserEnabled, _awarenessToggleHovered,
+                rightColumn: true);
 
             canvas.DrawLine(RightColumnText, TITLE_BAR_HEIGHT + TOAST_SEP_Y, WIDTH - CONTENT_TEXT_RM, TITLE_BAR_HEIGHT + TOAST_SEP_Y, _separatorPaint);
 
@@ -819,15 +846,15 @@ namespace NotchPeninsula
             DrawFontButton(_fontPickHovered, "选择字体", FONT_PICK_X, FONT_PICK_W);
             DrawFontButton(_fontResetHovered, "重置", FONT_RESET_X, FONT_RESET_W);
 
-            // 动画档位：效果为主全开 / 默认维持既有动画 / 性能为主取消全部动画及分镜。
+            // 动画选项（只管开场分镜）：完整 = 全动画 / 默认 = 部分（图标 + NPS）/ 性能 = 不播开场，其余动画照常。
             var animCard = new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + ANIM_CARD_Y, LeftColumnRight, TITLE_BAR_HEIGHT + ANIM_CARD_Y + TOGGLE_CARD_H);
             DrawSettingsCard(canvas, animCard);
-            canvas.DrawText("动画档位", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
-            string animSub = AnimationProfile.Level switch
+            canvas.DrawText("动画选项", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
+            string animSub = AnimationProfile.IntroLevel switch
             {
-                AnimationProfile.Effects => "全动画 + 开场分镜",
-                AnimationProfile.Performance => "关闭全部动画",
-                _ => "精简开场分镜"
+                AnimationProfile.Effects => "全动画",
+                AnimationProfile.Default => "部分动画",
+                _ => "默认（不播开场动画）"
             };
             _subTextPaint.Color = SecondaryText;
             // 分段控件加宽后，说明文字只允许写到它左边，避免被盖掉半句
@@ -838,7 +865,7 @@ namespace NotchPeninsula
             _subTextPaint.Color = SecondaryText;
             float animSegY = TITLE_BAR_HEIGHT + ANIM_CARD_Y + (TOGGLE_CARD_H - ANIM_SEG_H) / 2f;
             DrawSegmented(canvas, AnimSegX, animSegY, ANIM_SEG_W, ANIM_SEG_H,
-                AnimLevelLabels, AnimationProfile.Level, _animLevelHovered, fitLabels: true);
+                AnimLevelLabels, AnimationProfile.IntroLevel, _animLevelHovered, fitLabels: true);
         }
 
         private void DrawDropdownBox(SKCanvas canvas, float x, float y, float w, float h,

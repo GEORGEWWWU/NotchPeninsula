@@ -363,7 +363,7 @@ namespace NotchPeninsula
 
         // ---- 布局真源 ----
         // 列表是「两列磁贴」：行高 / 间距 / 列宽全在 ConsoleWindow.PluginLayout.cs
-        // （PluginTileHeight 58 + PluginTileGap 6 = 行距 64），渲染 / 命中 / 滚轮三处共用，改一处必须同步。
+        // （PluginTileHeight 64 + PluginTileGap 6 = 行距 70），渲染 / 命中 / 滚轮三处共用，改一处必须同步。
         // 这里只负责「顶部操作卡有多高」，它决定下面列表卡的起点。
 
         // 「我的插件」顶部操作卡：只有三个按钮（标题已删），整卡 48 高，按钮垂直居中。
