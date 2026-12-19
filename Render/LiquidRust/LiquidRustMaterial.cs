@@ -36,10 +36,15 @@ internal static class LiquidRustMaterial
     {
         if (index == CaptureHz)
         {
+            // 抓屏节拍由后台线程每轮现读，不需要清玻璃成品缓存（LiquidGlass.SetLevel 也会兜底清一次）
             LiquidGlass.SetLevel(LiquidGlass.P_CaptureHz, Math.Clamp(level, 0, MaxLevel));
             return;
         }
-        Volatile.Write(ref Settings[index], Math.Clamp(level, 0, MaxLevel));
+        int v = Math.Clamp(level, 0, MaxLevel);
+        if (Volatile.Read(ref Settings[index]) == v) return;
+        Volatile.Write(ref Settings[index], v);
+        // 材质数值变了：成品缓存键不含材质，必须立即作废，用户调参后下一帧就按新参数重算
+        LiquidRustRenderer.InvalidateResults();
     }
 
     // Material::clear() 的 8 个旋钮，按 5 档展开。单位：depth/frost 为 pt。

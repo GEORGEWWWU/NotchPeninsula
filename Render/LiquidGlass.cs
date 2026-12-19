@@ -53,7 +53,11 @@ namespace NotchPeninsula
         public static void SetLevel(int index, int value)
         {
             if (index < 0 || index >= ParamCount) return;
-            _levels[index] = value < 0 ? 0 : (value > MaxLevel ? MaxLevel : value);
+            int v = value < 0 ? 0 : (value > MaxLevel ? MaxLevel : value);
+            if (_levels[index] == v) return;
+            _levels[index] = v;
+            // 档位变化立即作废液态玻璃成品缓存（BlurSigma 等参数不参与缓存键）
+            LiquidRustRenderer.InvalidateResults();
         }
     }
 }
