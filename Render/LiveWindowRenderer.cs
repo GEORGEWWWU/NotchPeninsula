@@ -42,14 +42,7 @@ public static class LiveWindowRenderer
 
     private static bool _panelToneLogged;
 
-    // 实况窗展开面板的液态玻璃合成缓存（跟随全局背板版本与个性化液态玻璃设置版本失效）。
-    private static SKBitmap? _panelGlass;
     private static long _panelFallbackLogMs;
-    private static int _panelGlassBackdropVer = -1;
-    private static int _panelGlassSettingsVer = -1;
-    private static SKRect _panelGlassRect;
-    private static SKRect _panelGlassSrc;
-    private static float _panelGlassRadius;
 
     public static void Draw(SKCanvas canvas)
     {
@@ -335,15 +328,7 @@ public static class LiveWindowRenderer
             {
                 canvas.Save();
                 canvas.ClipPath(_ringPath, SKClipOperation.Intersect, true);
-                if (Renderer.IslandLiquidGlass)
-                {
-                    float scaledRadius = r * scale;
-                    var sampleRect = new SKRect(cx - scaledRadius, cy - scaledRadius, cx + scaledRadius, cy + scaledRadius);
-                    var drawRect = new SKRect(cx - r, cy - r, cx + r, cy + r);
-                    bool drawn = DrawGlassBackdrop(canvas, sampleRect, drawRect, alpha);
-                    GlassMaterial.DrawCoating(canvas, _ringPath, lightBubble, alpha, drawn);
-                }
-                else if (!DrawBubbleMaterial(canvas, rect, cx, cy, r, alpha))
+                if (!DrawBubbleMaterial(canvas, rect, cx, cy, r, alpha))
                 {
                     SKColor baseColor = lightBubble ? SKColors.White : DarkBubbleColor;
                     _fillPaint.Color = WithOpacity(baseColor, alpha * (lightBubble ? BubbleLightAlpha : BubbleDarkAlpha));
@@ -577,9 +562,7 @@ public static class LiveWindowRenderer
             {
                 canvas.ClipPath(_clipPath, SKClipOperation.Intersect, true);
                 SKBitmap? refracted = null;
-                bool composed = Renderer.IslandLiquidRust
-                    ? TryComposePanelRustGlass(rect, radius, out refracted)
-                    : TryComposePanelGlass(rect, radius, out refracted);
+                bool composed = TryComposePanelRustGlass(rect, radius, out refracted);
                 if (composed && refracted != null)
                 {
                     _panelImagePaint.Color = SKColors.White.WithAlpha(AlphaByte(alpha));
@@ -595,7 +578,7 @@ public static class LiveWindowRenderer
                     if (fbMs - _panelFallbackLogMs >= 400)
                     {
                         _panelFallbackLogMs = fbMs;
-                        Logger.Info($"[实况窗] 面板玻璃退兜底 rect=({rect.Left:F0},{rect.Top:F0},{rect.Right:F0},{rect.Bottom:F0}) r={radius:F0} rust={Renderer.IslandLiquidRust} 原因={(Renderer.IslandLiquidRust ? LiquidRustRenderer.DebugState : "legacy")}");
+                        Logger.Info($"[实况窗] 面板玻璃退兜底 rect=({rect.Left:F0},{rect.Top:F0},{rect.Right:F0},{rect.Bottom:F0}) r={radius:F0} 原因={LiquidRustRenderer.DebugState}");
                     }
                     bool drawn = DrawGlassBackdrop(canvas, rect, rect, alpha);
                     GlassMaterial.DrawCoating(canvas, _clipPath, lightBubble, alpha, drawn);
@@ -637,46 +620,6 @@ public static class LiveWindowRenderer
 
         _fillPaint.Color = WithOpacity(lightBubble ? LightPanelColor : DarkBubbleColor, alpha * PanelBaseAlpha);
         canvas.DrawRoundRect(rect, radius, radius, _fillPaint);
-    }
-
-    private static bool TryComposePanelGlass(SKRect rect, float radius, out SKBitmap? result)
-    {
-        result = null;
-        if (Renderer.AcrylicBackdrop is not { } backdrop
-            || !Renderer.TryCanvasToBackdrop(rect, out SKRect src))
-        {
-            return false;
-        }
-
-        int backdropVer = GlassMaterial.BackdropVersion;
-        int settingsVer = LiquidGlass.SettingsVersion;
-        if (_panelGlass != null
-            && _panelGlassBackdropVer == backdropVer
-            && _panelGlassSettingsVer == settingsVer
-            && MathF.Abs(_panelGlassRect.Width - rect.Width) < 0.5f
-            && MathF.Abs(_panelGlassRect.Height - rect.Height) < 0.5f
-            && MathF.Abs(_panelGlassSrc.Left - src.Left) < 0.5f
-            && MathF.Abs(_panelGlassSrc.Top - src.Top) < 0.5f
-            && MathF.Abs(_panelGlassRadius - radius) < 0.5f)
-        {
-            result = _panelGlass;
-            return true;
-        }
-
-        float r = Math.Clamp(radius, 1f, MathF.Min(rect.Width, rect.Height) * 0.5f);
-        var composed = LiquidGlass.Compose(backdrop, backdropVer, src,
-            rect.Width, rect.Height, r, r, transient: true);
-        if (composed == null) return false;
-
-        _panelGlass?.Dispose();
-        _panelGlass = composed;
-        _panelGlassBackdropVer = backdropVer;
-        _panelGlassSettingsVer = settingsVer;
-        _panelGlassRect = rect;
-        _panelGlassSrc = src;
-        _panelGlassRadius = radius;
-        result = composed;
-        return true;
     }
 
     /// <summary>

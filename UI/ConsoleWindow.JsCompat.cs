@@ -44,7 +44,7 @@ namespace NotchPeninsula
         [
             ("打开目录", 92f),
             ("导入", 64f),
-            ("重新扫描", 92f),
+            ("岛仔插件市场", 112f),
         ];
 
         private SKRect JsActionRect(int index)
@@ -603,8 +603,7 @@ namespace NotchPeninsula
                     case 0: OpenJsCompatFolder(); break;
                     case 1: ImportJsCompatPackage(); break;
                     case 2:
-                        service.Rescan();
-                        SetJsCompatHint($"已重新扫描：{service.Entries.Count} 个包");
+                        OpenMarketDaozaiSource();
                         break;
                 }
                 return true;
@@ -721,6 +720,28 @@ namespace NotchPeninsula
             _jsHintTimerOn = false;
             Render();
             return true;
+        }
+
+        /// <summary>跳到插件市场并切到「岛仔兼容」来源（筛选口径与点市场里来源胶囊一致）。</summary>
+        private void OpenMarketDaozaiSource()
+        {
+            if (!_marketSourceDaozai)
+            {
+                _marketSourceDaozai = true;
+                _marketCategoryKey = "all";
+                _marketSearch = "";
+                _marketSearchCaret = _marketSearchSelAnchor = 0;
+                _marketSortIndex = 0;
+                _marketScroll = 0;
+                _marketPlugins = _marketDaozaiPlugins;
+                RefreshMarketFilter();
+                _marketHint = "";
+                _marketHintIsError = false;
+            }
+            if (_marketDaozaiError.Length > 0 && !_marketDaozaiFetching) _marketDaozaiTriedFetch = false;
+            SwitchTab(7);
+            EnsureDaozaiData();
+            Render();
         }
 
         private void OpenJsCompatFolder()

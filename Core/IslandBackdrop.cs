@@ -242,17 +242,6 @@ namespace NotchPeninsula
         // -1 = 还没打过日志；0 = 上一次打的是"死黑"；1 = "恢复"
         private static int _guardLogged = -1;
 
-        // 背板从全黑变亮的标记：渲染线程取走它再自己调 LiquidGlass.Invalidate()
-        private static volatile bool _glassWake;
-
-        /// <summary>渲染线程：背板刚从全黑变亮就要把玻璃缓存作废（后台线程不能碰 _glass 位图）。</summary>
-        public static bool TakeGlassWake()
-        {
-            if (!_glassWake) return false;
-            _glassWake = false;
-            return true;
-        }
-
         // 遮罩保存屏幕物理坐标，由抓屏线程按本次抓屏的原点和缩放比换算，避免采到岛体本身。
         private static volatile float _maskSx0, _maskSy0, _maskSx1, _maskSy1;
 
@@ -1518,7 +1507,7 @@ namespace NotchPeninsula
             if (w < 6 || h < 6) return;
 
             int need = w * h * 4;
-            if (_eraseSrc.Length < need)
+            if (_eraseSrc.Length < need || (_eraseSrc.Length > need * 4 && _eraseSrc.Length > (1 << 20)))
             {
                 _eraseSrc = new byte[need];
                 _eraseDst = new byte[need];
@@ -1660,8 +1649,7 @@ namespace NotchPeninsula
         /// dead = 平均亮度 &lt; 6 且极差 &lt; 4（纯黑，或整块死平）。两个出口：
         ///   · 连续死黑 → 重建 DC / DIB 再抓（等价于用户在设置里点一次「玻璃质量」做的 Expire）。
         ///     典型场景：显示器刚唤醒 / DWM 刚重置，GDI 那张位图会一直是黑帧，不重建永远黑。
-        ///   · 死黑 → 有内容 → 置 _glassWake，让渲染线程把玻璃缓存作废，别拿黑图生成的图层继续用。
-        /// ⚠️ 只能置标记：_glass 位图归渲染线程所有，后台 Dispose 会直接 AV。
+        ///   · 死黑 → 有内容 → 背板版本递增，玻璃按新版本自动重算。
         /// </summary>
         private static void TrackContent(int lum, int range)
         {
@@ -1691,7 +1679,6 @@ namespace NotchPeninsula
             {
                 if (_deadStreak > 0)
                 {
-                    _glassWake = true;   // 死→活：玻璃必须重算，否则还是黑图生成的那一层
                     if (_guardLogged != 1)
                     {
                         _guardLogged = 1;
@@ -1737,6 +1724,9 @@ namespace NotchPeninsula
             if (_memDc != IntPtr.Zero) Win32.DeleteDC(_memDc);
             _memDc = _hBitmap = _oldBitmap = _pBits = IntPtr.Zero;
             _capW = _capH = 0;
+            // 空闲 / 不可见时把擦除工作区一并还给内存（展开态可达数 MB）
+            _eraseSrc = Array.Empty<byte>();
+            _eraseDst = Array.Empty<byte>();
         }
     }
 }

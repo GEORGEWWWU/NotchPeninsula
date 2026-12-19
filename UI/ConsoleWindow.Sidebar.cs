@@ -71,7 +71,7 @@ namespace NotchPeninsula
         private bool _trackingSidebarMouse;
         private const string SidebarToggleGlyph = "\uE700";
         private static readonly SKRect SidebarToggleRect = new(10, TitleBarCenterY - 12, 50, TitleBarCenterY + 12);
-        private static readonly int[] SidebarOrder = [5, 0, 1, 9, 8, 2, 3, 6, 7, 10, 4];
+        private static readonly int[] SidebarOrder = [5, 0, 1, 9, 8, 2, 3, 6, 10, 7, 4];
         private static readonly string[] SidebarLabels =
         [
             "通用设置", "显示设置", "媒体设置", "交互设置", "关于软件",

@@ -86,7 +86,7 @@ namespace NotchPeninsula
 
         private bool _acrLogged;
         private bool _legacyCaptureActive;
-        private bool _legacyCaptureGlass;
+        private bool _captureGlassMode;
         private float _captureOriginX, _captureOriginY, _captureScale;
         private long _legacyFirstCaptureMs;
         private bool _legacyRefreshedAfterStartup;
@@ -140,11 +140,10 @@ namespace NotchPeninsula
                     _acrylicOwned?.Dispose();
                     _acrylicOwned = null;
                     GlassMaterial.BackdropReady = false;
-                    if (_legacyCaptureGlass) LiquidGlass.Invalidate();
                 }
                 return;
             }
-            if (!_legacyCaptureActive || _legacyCaptureGlass != glass)
+            if (!_legacyCaptureActive || _captureGlassMode != glass)
             {
                 IslandBackdrop.SetTarget(0, 0, 0, 0);
                 IslandBackdrop.Expire();
@@ -154,15 +153,10 @@ namespace NotchPeninsula
                 _acrylicOwned?.Dispose();
                 _acrylicOwned = null;
                 GlassMaterial.BackdropReady = false;
-                if (_legacyCaptureGlass) LiquidGlass.Invalidate();
-                _legacyCaptureGlass = glass;
+                _captureGlassMode = glass;
                 _legacyCaptureActive = true;
             }
-            if (glass)
-            {
-                GlassMaterial.SyncCaptureSettings();
-                if (IslandBackdrop.TakeGlassWake()) LiquidGlass.Invalidate();
-            }
+            if (glass) GlassMaterial.SyncCaptureSettings();
 
             // 岛体画布比屏幕宽：中心对齐屏幕中心后，画布两侧各挂出屏幕外一截（给展开/滑动留余量）。
             // ⚠️ 抓取矩形必须与屏幕求交，否则会把屏幕外的黑一起抓下来 → 背板全黑 = 亚克力「消失」。
