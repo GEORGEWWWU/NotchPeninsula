@@ -635,8 +635,9 @@ namespace NotchPeninsula
 
         /// <summary>
         /// 全称出场：从图标右缘向右被「抽出」。
-        /// 裁切窗口的左边界钉在图标当帧的右缘上，所以字永远不会露在图标左边（不会穿帮）；
-        /// 右边界 = 图标右缘 + 已抽出的宽度，末端留一圈软边。
+        /// 标题的出场起点整体右移（约 3.6 个字号），从 logo 右侧起、边向右揭开边滑回最终位置；
+        /// 全程标题起点都在图标右缘之外，所以出现的一定是「N」开头的完整前缀，
+        /// 不会在图标左边露出任何东西，也不会先冒出中间的字母。
         /// </summary>
         private static void DrawBrandReveal(SKCanvas canvas, float x, float baseline, float size,
             float k, float occluderRight)
@@ -650,8 +651,8 @@ namespace NotchPeninsula
             // 抽到「a」就停住、接着一帧整串跳出来，观感就是收尾卡一下。
             float extent = MathF.Max(_wordWBase,
                 BasePrefix[Glyphs.Length - 1] + AdvBase[Glyphs.Length - 1]);
-            float slide = (1f - k) * -size * 1.5f;
-            float revealRight = x + slide + extent * k;
+            float tx = x + (1f - k) * size * 3.6f;      // 出场起点右移，随进度滑回 x
+            float revealRight = tx - 26f + (extent + 26f) * Ease(k);
             const float soft = 26f;                    // 尾端软边宽度
 
             canvas.Save();
@@ -671,7 +672,7 @@ namespace NotchPeninsula
                 {
                     if ((i == 0 || i == 5 || i == 10) != wantMark) continue;
 
-                    float px = x + slide + BasePrefix[i];
+                    float px = tx + BasePrefix[i];
                     float a = Clamp01((revealRight + soft - (px + AdvBase[i] * 0.5f)) / soft);
                     if (a <= 0.02f) continue;
 

@@ -849,7 +849,7 @@ namespace NotchPeninsula
             // 动画选项（只管开场分镜）：完整 = 全动画 / 默认 = 部分（图标 + NPS）/ 性能 = 不播开场，其余动画照常。
             var animCard = new SKRect(CONTENT_L, TITLE_BAR_HEIGHT + ANIM_CARD_Y, LeftColumnRight, TITLE_BAR_HEIGHT + ANIM_CARD_Y + TOGGLE_CARD_H);
             DrawSettingsCard(canvas, animCard);
-            canvas.DrawText("动画选项", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
+            canvas.DrawText("开场动画选项", CONTENT_TEXT_X, TITLE_BAR_HEIGHT + ANIM_CARD_Y + ROW_TEXT_BASELINE, _uiTextPaint);
             string animSub = AnimationProfile.IntroLevel switch
             {
                 AnimationProfile.Effects => "全动画",
