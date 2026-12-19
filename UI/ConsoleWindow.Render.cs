@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SkiaSharp;
 using NotchPeninsula.Plugins;
+using NotchPeninsula.JsCompat;
 
 namespace NotchPeninsula
 {
@@ -2024,7 +2025,7 @@ namespace NotchPeninsula
 
         private void RenderTabMarket(SKCanvas canvas)
         {
-            EnsureMarketData();
+            if (_marketSourceDaozai) EnsureDaozaiData(); else EnsureMarketData();
             if (_marketDataDirty) { _marketDataDirty = false; RefreshMarketFilter(); }   // UI 线程重建过滤视图
 
             float cardTop = TITLE_BAR_HEIGHT + CARD_TOP_Y;
@@ -2097,25 +2098,47 @@ namespace NotchPeninsula
 
             // 只说总数，不追加「（已筛选）」：分类 / 搜索 / 「只看已安装」三个控件本身就在旁边，
             // 再挂一个后缀只会把这句话挤成省略号。
-            string status = _marketFetching ? "正在加载插件市场…"
-                : _marketError.Length > 0 ? _marketError
-                : $"共 {_marketView.Count} 个插件";
+            bool marketFetching = MarketActiveFetching;
+            string marketLoadError = MarketActiveError;
+            string status = marketFetching ? "正在加载插件市场…"
+                : marketLoadError.Length > 0 ? marketLoadError
+                : _marketSourceDaozai ? $"岛仔兼容 · 共 {_marketView.Count} 个插件" : $"共 {_marketView.Count} 个插件";
             float statusX = MarketChkLabelX + _marketTextPaint.MeasureText(MarketChkLabel) + 18f;
-            float statusMax = MarketSortX - 10f - statusX;   // 止于排序下拉左侧
-            _marketTextPaint.Color = _marketError.Length > 0 && !_marketFetching ? DangerText : SecondaryText;
+            float statusMax = MarketSourceRect(0).Left - 10f - statusX;   // 止于来源切换按钮左侧
+            _marketTextPaint.Color = marketLoadError.Length > 0 && !marketFetching ? DangerText : SecondaryText;
             canvas.DrawText(TruncateText(status, _marketTextPaint, statusMax), statusX, MarketStatusBaseline, _marketTextPaint);
             _marketTextPaint.Color = SecondaryText;
-            if (!string.IsNullOrEmpty(_marketHint) && !_marketFetching)
+            if (!string.IsNullOrEmpty(_marketHint) && !marketFetching)
             {
-                float hintRight = MarketSortX - 10f;   // 提示右对齐到排序下拉左侧，别钻到控件底下
+                float hintRight = MarketSourceRect(0).Left - 10f;   // 提示右对齐到来源切换按钮左侧，别钻到控件底下
                 float hintMax = hintRight - statusX - _marketTextPaint.MeasureText(status) - 16;
                 _marketTextPaint.Color = _marketHintIsError ? DangerText : SecondaryText;
                 DrawTextWithEmoji(canvas, _marketHint, _marketTextPaint, hintMax, hintRight, MarketStatusBaseline, rightAlign: true);
                 _marketTextPaint.Color = SecondaryText;
             }
 
+            // 来源切换：NPS 原生（默认）/ 岛仔兼容。字号加大到 13.5px；NPS 原生按钮固定蓝色字体。
+            for (int s = 0; s < 2; s++)
+            {
+                bool selected = (_marketSourceDaozai ? 1 : 0) == s;
+                var sr = MarketSourceRect(s);
+                bool hovered = _hoveredMarketSource == s;
+                _dynamicFillPaint.Color = selected
+                    ? AccentText.WithAlpha((byte)(hovered ? 58 : 42))
+                    : Overlay(hovered ? (byte)28 : (byte)14);
+                canvas.DrawRoundRect(sr, sr.Height / 2f, sr.Height / 2f, _dynamicFillPaint);
+
+                _subTextPaint.TextSize = 13.5f;
+                _subTextPaint.Color = s == 0 || selected ? AccentText : _fgColor;
+                string srcText = s == 0 ? "NPS原生" : "岛仔兼容";
+                float srcW = _subTextPaint.MeasureText(srcText);
+                canvas.DrawText(srcText, sr.MidX - srcW / 2f, sr.MidY + 4.8f, _subTextPaint);
+                _subTextPaint.TextSize = 11.5f;
+                _subTextPaint.Color = SecondaryText;
+            }
+
             var refreshRect = new SKRect(MarketRefreshX, MarketStatusRowY, MarketRefreshX + MarketRefreshW, MarketStatusRowY + MarketControlH);
-            bool refreshActive = !_marketFetching;
+            bool refreshActive = !marketFetching;
             DrawSettingsButton(canvas, refreshRect, "刷新", _hoveredMarketRefresh, refreshActive);
             _marketTextPaint.Color = SecondaryText;
 
@@ -2131,9 +2154,10 @@ namespace NotchPeninsula
             GetMarketListLayout(out int mVisibleRows, out int mMaxFirst);
             _marketScroll = Math.Clamp(_marketScroll, 0, mMaxFirst);
 
-            if (!_marketFetching && _marketError.Length == 0 && _marketView.Count == 0)
+            if (!marketFetching && marketLoadError.Length == 0 && _marketView.Count == 0)
             {
                 string empty = _marketSearch.Length > 0 ? $"没有找到「{_marketSearch}」相关的插件"
+                    : _marketSourceDaozai ? "岛仔兼容暂时没有可安装的插件"
                     : string.Equals(_marketCategoryKey, "all", StringComparison.OrdinalIgnoreCase) ? "市场暂时没有可安装的插件"
                     : "该分类下暂无插件";
                 canvas.DrawText(TruncateText(empty, _subTextPaint, WIDTH - CONTENT_TEXT_RM - CONTENT_TEXT_X), CONTENT_TEXT_X, rowsTop + 18, _subTextPaint);
@@ -2155,14 +2179,16 @@ namespace NotchPeninsula
                 float installX = uninstallX - 6f - MarketBtnW;
                 float titleBaseline = rowY + MarketTitleBaseline;
                 float infoBaseline = rowY + MarketMetadataBaseline;
-                var local = MatchLocalPlugin(mp);
+                var local = mp.IsDaozai ? null : MatchLocalPlugin(mp);
+                JsCompatEntry? dzLocal = mp.IsDaozai ? MatchLocalDaozai(mp) : null;
                 bool busy = string.Equals(_marketBusyId, mp.Id, StringComparison.Ordinal);
-                bool dim = PluginManager.Instance.IsDisabled(local);
+                bool dim = mp.IsDaozai ? (dzLocal != null && !dzLocal.Enabled) : PluginManager.Instance.IsDisabled(local);
                 //    再多一行「已装 vX」纯属重复信息。
                 //    也绝不显示（无从判断版本是否一致）。
-                string localVer = local?.Version ?? "";
+                string localVer = mp.IsDaozai ? dzLocal?.Package.Version ?? "" : local?.Version ?? "";
                 bool hasLocalVer = localVer.Length > 0;
-                bool versionDiff = local != null && hasLocalVer && CompareVersions(mp.Version, localVer) != 0;
+                bool versionDiff = (mp.IsDaozai ? dzLocal != null : local != null)
+                                   && hasLocalVer && CompareVersions(mp.Version, localVer) != 0;
 
                 //    路径绘制恒定饱满（与评分弹窗那排星同一套路径）。
                 // 分数只显示数字（如「4.5」），不带「分」字，简洁。
@@ -2170,17 +2196,17 @@ namespace NotchPeninsula
                 const float dlGap = 14f;       // 评分簇与下载量之间
                 const float starR = 5.5f;      // 星外径
 
-                string dlText = $"{mp.Downloads} 次下载";
+                string dlText = mp.IsDaozai ? "" : $"{mp.Downloads} 次下载";
                 float dlw = _subTextPaint.MeasureText(dlText);
                 float dlX = rightEdge - dlw;
 
-                bool hasRating = mp.RatingCount > 0;
+                bool hasRating = !mp.IsDaozai && mp.RatingCount > 0;
                 string scoreText = hasRating ? FormatScore(mp.Rating) : "暂无评分";
                 float scoreW = _subTextPaint.MeasureText(scoreText);
                 float scoreX = dlX - dlGap - scoreW;
 
                 _subTextPaint.Color = SecondaryText;
-                canvas.DrawText(dlText, dlX, titleBaseline, _subTextPaint);
+                if (dlText.Length > 0) canvas.DrawText(dlText, dlX, titleBaseline, _subTextPaint);
 
                 if (hasRating)
                 {
@@ -2191,10 +2217,11 @@ namespace NotchPeninsula
                     _dynamicFillPaint.Color = Overlay(15);   // 复位：该画笔多处共用
                 }
                 _subTextPaint.Color = SecondaryText;
-                canvas.DrawText(scoreText, scoreX, titleBaseline, _subTextPaint);
+                if (!mp.IsDaozai) canvas.DrawText(scoreText, scoreX, titleBaseline, _subTextPaint);
                 _subTextPaint.Color = SecondaryText;
 
-                string tagOfficial = mp.Official ? "官方" : "";
+                // 岛仔兼容源：官方用蓝色「官方」标签，第三方用黄色「社区」标签；原生市场保持原样。
+                string tagOfficial = mp.IsDaozai ? (mp.Official ? "官方" : "社区") : (mp.Official ? "官方" : "");
                 //    绝不拼成半截的「已装 v」。
                 string tagInstalled = versionDiff ? $"已装 v{localVer}" : "";
                 float textSpace = Math.Max(0f, installX - textX - 8f);
@@ -2220,7 +2247,8 @@ namespace NotchPeninsula
 
                 if (tagOfficial.Length > 0)
                 {
-                    _subTextPaint.Color = dim ? Neutral(95) : AccentText;
+                    _subTextPaint.Color = dim ? Neutral(95)
+                        : mp.IsDaozai && !mp.Official ? new SKColor(0xE8, 0xB3, 0x4D) : AccentText;
                     canvas.DrawText(tagOfficial, afterNameX + 6, titleBaseline, _subTextPaint);
                     afterNameX += 6 + _subTextPaint.MeasureText(tagOfficial);
                 }
@@ -2261,7 +2289,7 @@ namespace NotchPeninsula
                     bool enabled = !busy;
                     bool hovered = _hoveredMarketInstall == i;
                     var r = new SKRect(installX, rowY + btnTop, installX + MarketBtnW, rowY + btnTop + btnH);
-                    string installLabel = MarketInstallLabel(mp, local, dim);
+                    string installLabel = mp.IsDaozai ? MarketInstallLabelDaozai(mp, dzLocal) : MarketInstallLabel(mp, local, dim);
                     var installKind = installLabel == "更新" ? SettingsButtonKind.Update
                         : installLabel == "下载" ? SettingsButtonKind.Primary
                         : SettingsButtonKind.Standard;
@@ -2270,7 +2298,7 @@ namespace NotchPeninsula
 
                 // 未安装时禁用卸载
                 {
-                    bool enabled = local != null && !busy;
+                    bool enabled = (mp.IsDaozai ? dzLocal != null : local != null) && !busy;
                     bool hovered = _hoveredMarketUninstall == i;
                     var r = new SKRect(uninstallX, rowY + btnTop, uninstallX + MarketBtnW, rowY + btnTop + btnH);
                     DrawSettingsButton(canvas, r, "卸载", hovered, enabled, SettingsButtonKind.Danger);

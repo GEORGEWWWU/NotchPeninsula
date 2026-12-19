@@ -201,8 +201,16 @@ namespace NotchPeninsula
                 ClosePluginSettings();
                 if (tab == 7)
                 {
-                    if (_marketError.Length > 0 && !_marketFetching) _marketTriedFetch = false;   // 上次拉取失败：这次重试
-                    EnsureMarketData();
+                    if (_marketSourceDaozai)
+                    {
+                        if (_marketDaozaiError.Length > 0 && !_marketDaozaiFetching) _marketDaozaiTriedFetch = false;
+                        EnsureDaozaiData();
+                    }
+                    else
+                    {
+                        if (_marketError.Length > 0 && !_marketFetching) _marketTriedFetch = false;   // 上次拉取失败：这次重试
+                        EnsureMarketData();
+                    }
                 }
             }
 
@@ -1277,12 +1285,39 @@ namespace NotchPeninsula
                 else if (_hoveredMarketRefresh)               // 刷新按钮：重新拉取市场数据
                 {
                     if (_marketSearchFocused) _marketSearchFocused = false;
-                    if (!_marketFetching)                     // 拉取中点了也不重入
+                    if (!MarketActiveFetching)                // 拉取中点了也不重入
                     {
-                        _marketTriedFetch = false;            // 放开 EnsureMarketData 的幂等闸
-                        _marketError = "";
+                        if (_marketSourceDaozai)
+                        {
+                            _marketDaozaiTriedFetch = false;
+                            _marketDaozaiError = "";
+                        }
+                        else
+                        {
+                            _marketTriedFetch = false;        // 放开 EnsureMarketData 的幂等闸
+                            _marketError = "";
+                        }
                         _marketScroll = 0;
-                        EnsureMarketData();
+                        if (_marketSourceDaozai) EnsureDaozaiData(); else EnsureMarketData();
+                    }
+                    Render();
+                }
+                else if (_hoveredMarketSource >= 0)           // 来源切换：NPS 原生（默认） / 岛仔兼容
+                {
+                    bool wantDaozai = _hoveredMarketSource == 1;
+                    if (wantDaozai != _marketSourceDaozai)
+                    {
+                        _marketSourceDaozai = wantDaozai;
+                        _marketCategoryKey = "all";
+                        _marketSearch = "";
+                        _marketSearchCaret = _marketSearchSelAnchor = 0;
+                        _marketSortIndex = 0;
+                        _marketScroll = 0;
+                        _marketPlugins = wantDaozai ? _marketDaozaiPlugins : _marketNativePlugins;
+                        RefreshMarketFilter();
+                        if (wantDaozai) EnsureDaozaiData(); else EnsureMarketData();
+                        _marketHint = "";
+                        _marketHintIsError = false;
                     }
                     Render();
                 }
