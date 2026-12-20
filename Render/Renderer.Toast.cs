@@ -563,8 +563,6 @@ namespace NotchPeninsula
         /// <summary>morphicons snappy 弹簧进度：从静止起步，t 为已过秒数。</summary>
         private static float AwSpringProgress(double seconds)
         {
-            // 性能档：形变瞬时到位，直接落终点（图标仍是目标形态，不丢内容）。
-            if (!AnimationProfile.AnimationsEnabled) return 1f;
             double x = 1.0 - Math.Exp(-AW_DECAY * seconds)
                 * (Math.Cos(AW_WD * seconds) + (AW_DECAY / AW_WD) * Math.Sin(AW_WD * seconds));
             return (float)Math.Clamp(x, 0.0, 1.0);
@@ -598,7 +596,7 @@ namespace NotchPeninsula
                 }
             }
 
-            bool animate = AnimationProfile.AnimationsEnabled && !ReferenceEquals(slot.From, target);
+            bool animate = !ReferenceEquals(slot.From, target);
             float t = 0f;
             if (animate && slot.Started) t = AwSpringProgress(nowSec - slot.StartSec);
             // 兜底：弹簧再怎么算，也不能让图标停在起点形态上（那等于「跨类型一直是上一个图标」）。

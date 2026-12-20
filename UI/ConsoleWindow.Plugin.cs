@@ -196,7 +196,8 @@ namespace NotchPeninsula
 
         private static readonly SKTypeface _hintEmojiTypeface = SKTypeface.FromFamilyName("Segoe UI Emoji");
 
-        private static string StripInvisible(string s)
+        /// <summary>去掉文案里的零宽 / 方向标记字符。市场解析（MarketFeed）也用这一份。</summary>
+        internal static string StripInvisible(string s)
         {
             int hit = -1;
             for (int i = 0; i < s.Length; i++)

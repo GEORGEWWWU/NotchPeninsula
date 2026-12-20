@@ -98,6 +98,10 @@ namespace NotchPeninsula
             _glass = glass;
             _backendReset = true;
             _expire = true;      // 换降采样倍数 → 缓冲尺寸变了，必须重抓
+            // 切模式那一轮的抓屏不发布：旧后端 / DWM 队列里可能还有一张「切换前」的画面
+            // （含或不含岛体都说不准），拿它去合成玻璃就是永久重影。
+            _skipBackdropOnce = true;
+            _skipPublishUntilMs = Environment.TickCount64 + AffinitySettleMs;
             _dirty = true;
             _work.Set();
         }
@@ -120,6 +124,10 @@ namespace NotchPeninsula
         // 丢掉仍含岛体的旧帧、以及贴不上时的告警节流。
         private static bool _persistentLiveBefore;
         private static bool _skipBackdropOnce;
+        // 亲和性刚贴上 / 刚切模式时，DWM 重新合成需要时间：单帧（16ms）根本等不到干净画面，
+        // 所以用一个时间窗兜住（窗口内的抓屏一律不发布，沿用上一张背板）。
+        private static long _skipPublishUntilMs;
+        private const long AffinitySettleMs = 320;
         private static long _persistentFailLogMs;
         private static volatile bool _expire;
 
@@ -1098,7 +1106,13 @@ namespace NotchPeninsula
                 if (!persistentHide) WarnPersistentAffinityFail(Environment.TickCount64);
                 // affinity 从「没贴上」变成「贴上」的那一轮，手里握的还是上一帧合成结果（含岛体）：
                 // 丢一轮背板，等下一帧真正不含岛体的画面。只在状态切换时发生一次。
-                else if (!_persistentLiveBefore) _skipBackdropOnce = true;
+                else if (!_persistentLiveBefore)
+                {
+                    _skipBackdropOnce = true;
+                    // 只丢一帧不够：DWM 通常要 1~3 帧才会把亲和性体现在下一次合成结果上，
+                    // 丢早了照样把「带岛体」的那一帧发出去（玻璃里出现岛体自身）。
+                    _skipPublishUntilMs = Environment.TickCount64 + AffinitySettleMs;
+                }
             }
             _persistentLiveBefore = persistentHide;
             if (persistentHide && _skipBackdropOnce)
@@ -1366,6 +1380,23 @@ namespace NotchPeninsula
 
             _everProduced = true;
             _lastGoodMs = Environment.TickCount64;
+
+            // 材质 / 模式刚切换、或亲和性刚贴上：这段时间内的抓屏不发布（见 SetMode / 亲和性切换），
+            // 避免把切换瞬间仍含岛体的旧画面固化成玻璃。计时已刷新，下一轮会很快重抓一张真正干净的。
+            if (_skipBackdropOnce || Environment.TickCount64 < _skipPublishUntilMs)
+            {
+                _skipBackdropOnce = false;
+                img.Dispose();
+                // 桌面静止时抓屏线程会自己停下来等变化：这里必须再催一次，否则玻璃会一直没底。
+                // 但等待窗内不要立刻重抓（会空转 320ms 抓着玩），直接睡到窗口结束再要一帧。
+                long remain = _skipPublishUntilMs - Environment.TickCount64;
+                if (remain > 0) Thread.Sleep((int)Math.Min(remain, AffinitySettleMs));
+                _expire = true;
+                _dirty = true;
+                _work.Set();
+                return false;
+            }
+
             if (_glass != glassMode || !IsCaptureAllowed(glassMode))
             {
                 img.Dispose();

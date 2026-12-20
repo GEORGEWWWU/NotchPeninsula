@@ -510,6 +510,10 @@ namespace NotchPeninsula
         private float AnimSegX => LeftColumnRight - 16f - ANIM_SEG_W;
         private static readonly string[] AnimLevelLabels = ["完整", "默认", "性能"];
 
+        // 切页动画开关：开场动画卡下方，左列最末一张。
+        private const float PAGE_ANIM_CARD_Y = ANIM_CARD_Y + TOGGLE_CARD_H + CARD_GAP;
+        private bool _pageAnimToggleHovered;
+
         // 提权自启：内嵌在「开机自启」卡标题行的一枚圆形单选（开关左侧），仅管理员运行时可见。
         private const float ELEVATED_RADIO_D = 13f;      // 圆点直径
         private const float ELEVATED_RADIO_GAP = 8f;     // 圆点到文字
@@ -2344,20 +2348,18 @@ namespace NotchPeninsula
             // 重绘消息不至于把队列卡死（EndDragMove 补的那一帧会继续走）。
             KickUpdateAllQueue();
 
+            // 通知按钮 / 协议在数据回来之前就点了「全部更新」：数据一到就补上入队。
+            if (_pendingUpdateAll && !_marketFetching && !_marketDataDirty && _marketPlugins.Count > 0)
+            {
+                _pendingUpdateAll = false;
+                StartUpdateAll();
+            }
+
             canvas.Save();
             // 即使工作区过小，页内绘制也保留一致的右侧和底部外边距。
             canvas.ClipRect(new SKRect(CONTENT_L, TITLE_BAR_HEIGHT, WIDTH - CONTENT_RM + 0.5f, ContentBottom + 0.5f));
-            if (_selectedTab == 0) RenderTabGeneral(canvas);
-            else if (_selectedTab == 1) RenderTabDisplay(canvas);
-            else if (_selectedTab == 2) RenderTabMedia(canvas);
-            else if (_selectedTab == 3) RenderTabInteraction(canvas);
-            else if (_selectedTab == 4) RenderTabAbout(canvas);
-            else if (_selectedTab == 5) RenderTabPersonalize(canvas);
-            else if (_selectedTab == 6) RenderTabPlugins(canvas);
-            else if (_selectedTab == 7) RenderTabMarket(canvas);
-            else if (_selectedTab == 8) RenderTabLiveWindows(canvas);
-            else if (_selectedTab == 9) RenderTabSilentMode(canvas);
-            else if (_selectedTab == 10) RenderTabJsCompat(canvas);
+            // 页签刚换过：卡片自上而下依次淡入（见 DrawPageContentWithFade）。
+            DrawPageContentWithFade(canvas);
             canvas.Restore();
 
             // 页内容之上的全局提示（通知权限）：画在弹窗之前，模态弹窗打开时自动被盖住。

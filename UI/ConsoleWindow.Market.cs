@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Text.Json;
+using System.Windows.Threading;
 using SkiaSharp;
 using NotchPeninsula.Plugins;
 using NotchPeninsula.JsCompat;
@@ -15,31 +16,10 @@ namespace NotchPeninsula
         // 行为约定（与用户确认的交互一致）：
         //   开关位置 = 详情按钮，点击弹出小窗显示插件介绍。
 
-        private sealed class MarketPlugin
-        {
-            public string Id = "";
-            public string Name = "";
-            public string Author = "";
-            public string Desc = "";
-            public string Version = "";
-            public string MinNpsVersion = ""; // 插件要求的最低宿主版本（空 = 不限制）
-            public string Updated = "";
-            public string Category = "";    // market API 的 category（theme/media/utility/dev）
-            public int Downloads;
-            public bool Official;
-            public double Rating;           // 平均分（0 = 还没人评）
-            public int RatingCount;
-            public string FileName = "";     // 主文件名（NpsMediaMixer.dll / NpsSettingsHub.zip）
-            public string FileUrl = "";      // 绝对下载地址
-            public bool IsZip;               // zip = 目录型插件包，解压成 plugins/<id>/ 安装
-            public string Tags = "";         // 标签（" · " 连接，详情弹窗里显示）
-            public bool IsDaozai;            // 岛仔兼容来源（JS 兼容层，走 JsCompatService 安装/卸载）
-            public string Sha256 = "";       // 岛仔 catalog 的包校验值
-            public List<string> DaozaiFiles = new();   // 岛仔插件目录根层的文件名单（直接落成 plugins/js/<id>/ 目录，不打 zip）
-        }
-
-        private const string MarketApiUrl = "https://nps.georgewu.top/admin/api.php";
-        private const string MarketApiBase = "https://nps.georgewu.top";
+        // 数据模型 / 解析 / 版本比较 / 本地匹配都搬到 Core/MarketFeed.cs：
+        // 后台更新提醒与市场页必须共用同一份判据，否则会出现「弹了提醒、市场页却没显示更新」。
+        private const string MarketApiUrl = MarketFeed.ApiUrl;
+        private const string MarketApiBase = MarketFeed.ApiBase;
 
         /// <summary>
         /// 官网插件详情页前缀。id 与市场 API 里的 <see cref="MarketPlugin.Id"/> 是同一个
@@ -324,34 +304,19 @@ namespace NotchPeninsula
 
         // ---- 最低 NPS 版本提醒 ----
 
+        // 版本口径统一在 MarketFeed（后台更新提醒要用同一份，见 Core/MarketFeed.cs）。
+
         /// <summary>把服务端版本号变成可比较的 Version；空值 / 坏值都按「无限制」处理。</summary>
         private static bool TryParseNpsVersion(string? raw, out Version version)
-        {
-            version = new Version(0, 0);
-            if (string.IsNullOrWhiteSpace(raw)) return false;
+            => MarketFeed.TryParseNpsVersion(raw, out version);
 
-            string s = raw.Trim().TrimStart('v', 'V');
-            int cut = s.IndexOfAny(new[] { '-', '+', ' ' });   // 去掉 -beta / +build 之类的后缀
-            if (cut >= 0) s = s[..cut];
-            if (s.Length == 0 || !Version.TryParse(s, out var parsed)) return false;
+        private static string FormatNpsVersion(Version v) => MarketFeed.FormatNpsVersion(v);
 
-            version = parsed!;
-            return true;
-        }
-
-        private static string FormatNpsVersion(Version v)
-            => v.Build >= 0 ? v.ToString(3) : v.ToString(2);
-
-        private static Version CurrentNpsVersion =>
-            typeof(ConsoleWindow).Assembly.GetName().Version ?? new Version(0, 0);
+        private static Version CurrentNpsVersion => MarketFeed.CurrentNpsVersion;
 
         /// <summary>当前宿主版本是否低于插件声明的最低版本。</summary>
         private static bool IsNpsTooOld(MarketPlugin mp, out Version required)
-        {
-            required = new Version(0, 0);
-            return TryParseNpsVersion(mp.MinNpsVersion, out required)
-                   && CurrentNpsVersion.CompareTo(required) < 0;
-        }
+            => MarketFeed.IsNpsTooOld(mp, out required);
 
         private void OpenMinVersionWarning(MarketPlugin mp, Version required)
         {
@@ -398,7 +363,7 @@ namespace NotchPeninsula
         private const float PluginActionGap = 8f;
 
         private void GetPluginListCardTop(out float listY)
-            => listY = TITLE_BAR_HEIGHT + CARD_TOP_Y + PluginTopCardH + CARD_GAP;   // 108
+            => listY = PluginNotifyCardTop + PluginNotifyCardH + CARD_GAP;   // 「更新提醒」卡之下
 
         // listY 到行区顶：44 → 40，首行离「已安装插件」标题太近，整体上移 4px。
         private const float PluginRowsTopPad = 40f;
@@ -782,176 +747,15 @@ namespace NotchPeninsula
             return null;
         }
 
-        private static List<MarketPlugin> ParseMarket(string json)
-        {
-            var list = new List<MarketPlugin>();
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("plugins", out var plugins) || plugins.ValueKind != JsonValueKind.Array)
-                return list;
-
-            foreach (var p in plugins.EnumerateArray())
-            {
-                var mp = new MarketPlugin
-                {
-                    Id = p.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
-                    Name = p.TryGetProperty("name", out var name) ? StripInvisible(name.GetString() ?? "") : "",
-                    Author = p.TryGetProperty("author", out var author) ? StripInvisible(author.GetString() ?? "") : "",
-                    Desc = p.TryGetProperty("desc", out var desc) ? StripInvisible(desc.GetString() ?? "") : "",
-                    Version = p.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "",
-                    MinNpsVersion = p.TryGetProperty("minNpsVersion", out var minVer)
-                                    && minVer.ValueKind == JsonValueKind.String
-                        ? minVer.GetString() ?? "" : "",
-                    Updated = p.TryGetProperty("updated", out var upd) ? upd.GetString() ?? "" : "",
-                    Official = p.TryGetProperty("official", out var off) && off.ValueKind == JsonValueKind.True,
-                    Category = p.TryGetProperty("category", out var cat) ? cat.GetString() ?? "" : "",
-                };
-                if (p.TryGetProperty("downloads", out var dl) && dl.TryGetInt32(out int dlc)) mp.Downloads = dlc;
-                if (p.TryGetProperty("rating", out var rt) && rt.TryGetDouble(out double rtv)) mp.Rating = rtv;
-                if (p.TryGetProperty("ratingCount", out var rc) && rc.TryGetInt32(out int rcv)) mp.RatingCount = rcv;
-                if (p.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)
-                {
-                    var parts = new List<string>();
-                    foreach (var t in tags.EnumerateArray())
-                    {
-                        string s = StripInvisible(t.GetString() ?? "");
-                        if (s.Length > 0) parts.Add(s);
-                    }
-                    mp.Tags = string.Join(" · ", parts);
-                }
-
-                if (p.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var f in files.EnumerateArray())
-                    {
-                        string fn = f.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                        string url = f.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
-                        if (fn.Length == 0 || url.Length == 0) continue;
-                        if (!PluginManager.IsSupportedImportFile(fn)) continue;
-                        mp.FileName = fn;
-                        mp.FileUrl = url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? url : MarketApiBase + url;
-                        mp.IsZip = PluginManager.IsPluginPackage(fn);
-                        break;
-                    }
-                }
-
-                if (mp.Id.Length > 0 && mp.FileUrl.Length > 0) list.Add(mp);
-            }
-            return list;
-        }
+        private static List<MarketPlugin> ParseMarket(string json) => MarketFeed.Parse(json);
 
         /// <summary>
-        /// 市场插件 ↔ 本地已安装插件。只认「完整身份键相等」，外加一条很窄的
-        /// 「版本 / 日期尾巴」规则（weather ↔ Weather_20261115093058），<b>绝不再做无边界互相包含</b>。
-        ///
-        /// <para>
-        /// 旧实现最后有一档「归一化互相包含」，weather 会命中 weather-liquid-glass：
-        /// 只装液态玻璃时原版天气也显示已安装，点「更新」还会把被误认的那一个卸载掉
-        /// （2.3.2 实证：日志里先卸载 Weather_*.dll，30 秒后才加载 Weather-Liquid-Glass）。
-        /// </para>
+        /// 市场插件 ↔ 本地已安装插件（身份匹配的完整规则见 <see cref="MarketFeed.MatchLocal"/>）。
+        /// 市场页与后台更新提醒共用同一套，别在这里另写一份。
         /// </summary>
-        private PluginEntry? MatchLocalPlugin(MarketPlugin mp)
-        {
-            var entries = PluginManager.Instance.Entries;
-            if (entries.Count == 0) return null;
+        private static PluginEntry? MatchLocalPlugin(MarketPlugin mp) => MarketFeed.MatchLocal(mp);
 
-            // ① 插件自报 Id 完整相等：最权威
-            foreach (var e in entries)
-                if (!string.IsNullOrEmpty(e.Id) && string.Equals(e.Id, mp.Id, StringComparison.OrdinalIgnoreCase))
-                    return e;
-
-            // ② 身份键精确相交。键来自 Id（含反向域名尾段）、目录名、DLL / 包名、显示名。
-            var marketKeys = new HashSet<string>(StringComparer.Ordinal);
-            AddIdentityKeys(marketKeys, mp.Id);
-            AddIdentityKeys(marketKeys, Path.GetFileNameWithoutExtension(mp.FileName));
-            AddIdentityKeys(marketKeys, mp.Name);
-
-            foreach (var e in entries)
-            {
-                var localKeys = new HashSet<string>(StringComparer.Ordinal);
-                AddLocalIdentityKeys(localKeys, e);
-
-                if (localKeys.Overlaps(marketKeys)) return e;
-
-                // ③ 版本尾巴别名：weather ↔ Weather_20261115093058、MessagePush ↔ MessagePush-v1.6.31-upload。
-                //    尾巴必须以 v+数字或 4 位以上纯数字开头；weather + liquidglass 不在此列。
-                foreach (string lk in localKeys)
-                {
-                    foreach (string mk in marketKeys)
-                    {
-                        if (IsVersionedAlias(lk, mk) || IsVersionedAlias(mk, lk)) return e;
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        private static void AddLocalIdentityKeys(HashSet<string> keys, PluginEntry e)
-        {
-            AddIdentityKeys(keys, e.Id);
-
-            if (!string.IsNullOrEmpty(e.Key))
-            {
-                int slash = e.Key.IndexOf('/');
-                if (slash > 0) AddIdentityKeys(keys, e.Key[..slash]);   // 目录型：目录名 = 市场安装目录 id
-                int lastSlash = e.Key.LastIndexOf('/');
-                if (lastSlash >= 0 && lastSlash + 1 < e.Key.Length)
-                    AddIdentityKeys(keys, Path.GetFileNameWithoutExtension(e.Key[(lastSlash + 1)..]));
-            }
-
-            AddIdentityKeys(keys, Path.GetFileNameWithoutExtension(e.DllPath));
-            if (e.IsFolderLayout && !string.IsNullOrEmpty(e.RootDir))
-                AddIdentityKeys(keys, Path.GetFileName(e.RootDir));
-            AddIdentityKeys(keys, e.CachedName);
-            AddIdentityKeys(keys, e.FriendlyName);
-        }
-
-        private static void AddIdentityKeys(HashSet<string> keys, string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return;
-
-            string raw = NormalizeKey(value);
-            if (raw.Length > 0) keys.Add(raw);
-
-            // 反向域名插件 Id：com.zzjjack.weather → weather
-            // 只认字母开头的尾段：NpsMediaCdp.v1.4.1 这类版本尾巴（尾段是数字）不该进身份键。
-            int dot = value.LastIndexOf('.');
-            if (dot >= 0 && dot + 1 < value.Length && !char.IsDigit(value[dot + 1]))
-            {
-                string tail = NormalizeKey(value[(dot + 1)..]);
-                if (tail.Length >= 4) keys.Add(tail);
-            }
-        }
-
-        /// <summary>
-        /// true = <paramref name="longer"/> 就是 <paramref name="shorter"/> 加一条版本 / 日期尾巴。
-        /// 只接受「v + 数字」或「4 位以上纯数字」，防止把同前缀的另一个插件当成版本。
-        /// </summary>
-        private static bool IsVersionedAlias(string longer, string shorter)
-        {
-            if (shorter.Length < 4 || longer.Length <= shorter.Length) return false;
-            if (!longer.StartsWith(shorter, StringComparison.Ordinal)) return false;
-
-            int start = shorter.Length;
-            if (longer[start] == 'v')
-                return longer.Length > start + 1 && char.IsDigit(longer[start + 1]);
-
-            int digits = 0;
-            for (int i = start; i < longer.Length && char.IsDigit(longer[i]); i++) digits++;
-            return digits >= 4 && digits == longer.Length - start;
-        }
-
-        private static string NormalizeKey(string? s)
-        {
-            if (string.IsNullOrEmpty(s)) return "";
-            var sb = new System.Text.StringBuilder(s.Length);
-            foreach (char c in s)
-            {
-                if (c is '-' or '_' or ' ' or '.') continue;
-                sb.Append(char.ToLowerInvariant(c));
-            }
-            return sb.ToString();
-        }
+        private static string NormalizeKey(string? s) => MarketFeed.NormalizeKey(s);
 
         private MarketPlugin? GetMarketAt(int index)
             => index >= 0 && index < _marketView.Count ? _marketView[index] : null;
@@ -968,6 +772,61 @@ namespace NotchPeninsula
             if (_instance == null) _instance = new ConsoleWindow();
             _instance.OpenMarketPluginDetail(pluginId);
             Toggle();
+        }
+
+        // ---- 外部入口（托盘横幅 / 系统通知按钮 / 协议唤起）----
+
+        /// <summary>
+        /// 这些入口可能来自后台线程（更新检查线程）或另一个进程的广播，
+        /// 所以先把动作搬到 UI 线程：<see cref="Toggle"/> 里要建窗、ShowWindow、读字体，
+        /// 非 UI 线程直接调用会炸。
+        /// </summary>
+        private static bool RunOnUi(Action action)
+        {
+            var disp = NotchWindow.UiDispatcher;
+            if (disp != null && !disp.CheckAccess())
+            {
+                disp.BeginInvoke(DispatcherPriority.Normal, action);
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>打开设置中心并停在「插件市场」页；顺手重拉一次市场数据。</summary>
+        public static void OpenMarketTab()
+        {
+            if (!RunOnUi(OpenMarketTab)) return;
+
+            Toggle();
+            var inst = _instance;
+            if (inst == null) return;
+
+            if (!inst._marketFetching) inst._marketTriedFetch = false;   // 用户主动进来 = 要最新数据
+            inst.SwitchTab(7);
+            inst.EnsureMarketData();
+            inst.Render();
+        }
+
+        /// <summary>
+        /// 立刻开始「一键更新全部」。市场数据可能还没拉回来（刚开机 / 首次点）：
+        /// 记一个待办，等数据落地后的那一帧再真正入队（见 RenderCore）。
+        /// </summary>
+        public static void StartUpdateAllFromWatcher()
+        {
+            if (!RunOnUi(StartUpdateAllFromWatcher)) return;
+
+            if (_instance == null) _instance = new ConsoleWindow();
+            var inst = _instance;
+            if (inst == null) return;
+
+            if (inst._marketPlugins.Count == 0)
+            {
+                inst._pendingUpdateAll = true;
+                if (!inst._marketFetching) inst._marketTriedFetch = false;
+            }
+            inst.EnsureMarketData();
+            inst.StartUpdateAll();
+            inst.Render();
         }
 
         private void OpenMarketPluginDetail(string pluginId)
@@ -1477,13 +1336,7 @@ namespace NotchPeninsula
             });
         }
 
-        private static int CompareVersions(string a, string b)
-        {
-            bool oa = Version.TryParse(a.TrimStart('v', 'V'), out var va);
-            bool ob = Version.TryParse(b.TrimStart('v', 'V'), out var vb);
-            if (oa && ob) return va!.CompareTo(vb);
-            return string.CompareOrdinal(a, b);
-        }
+        private static int CompareVersions(string a, string b) => MarketFeed.CompareVersions(a, b);
 
         private static string MarketInstallLabel(MarketPlugin mp, PluginEntry? local, bool disabled)
         {
@@ -1505,11 +1358,27 @@ namespace NotchPeninsula
         // ---- 可更新统计（侧栏「插件市场」角标 + 一键更新按钮共用同一套判据）----
         //   判据与行内「更新」按钮严格一致：已安装、在跑、本地版本可解析、市场版本更新。
         //   计数带脏标记：MatchLocalPlugin 全量跑一遍有字符串归一化开销，不能每帧算。
+        //   额外排除「忽略更新」的插件：角标 / 托盘横幅 / 一键更新都按 IsNotifiable 口径。
 
         private int _marketUpdateCount;
         private bool _marketUpdateCountDirty = true;
 
         private void InvalidateMarketUpdateCount() => _marketUpdateCountDirty = true;
+
+        /// <summary>
+        /// 对外统一的「可更新插件数」（侧栏角标 / 右键菜单横幅 / 一键更新条共用）。
+        /// 市场页已经拉过数据就用页内那份（保证角标数字和页里的「一键更新全部 (n)」永远同源），
+        /// 没拉过就用后台检查线程手里那份 —— 否则冷启动前 2 分钟角标会是 0。
+        /// </summary>
+        internal static int CurrentUpdateCount
+        {
+            get
+            {
+                var inst = _instance;
+                if (inst != null && inst._marketPlugins.Count > 0) return inst.MarketUpdateCount;
+                return PluginUpdateWatcher.Count;
+            }
+        }
 
         private int MarketUpdateCount
         {
@@ -1520,14 +1389,18 @@ namespace NotchPeninsula
                     _marketUpdateCountDirty = false;
                     int n = 0;
                     foreach (var mp in _marketPlugins)
-                        if (IsUpdatable(mp)) n++;
+                        if (IsNotifiable(mp)) n++;
                     _marketUpdateCount = n;
                 }
                 return _marketUpdateCount;
             }
         }
 
-        private bool IsUpdatable(MarketPlugin mp)
+        /// <summary>
+        /// 是否可更新：市场页行内按钮、侧栏角标、一键更新、后台提醒共用这一份判据。
+        /// 「忽略更新」不在这里判（市场页要照常显示行内「更新」），见 <see cref="IsNotifiable"/>。
+        /// </summary>
+        internal static bool IsUpdatable(MarketPlugin mp)
         {
             // 岛仔兼容插件：按 JS 兼容层的本地条目判断（启用中 + 本地版本可解析 + 市场版本更高）。
             if (mp.IsDaozai)
@@ -1547,6 +1420,10 @@ namespace NotchPeninsula
             return CompareVersions(mp.Version, local.Version) > 0;
         }
 
+        /// <summary>提醒 / 批量更新口径：可更新且没被勾「忽略更新」。</summary>
+        internal static bool IsNotifiable(MarketPlugin mp)
+            => IsUpdatable(mp) && !PluginManager.Instance.IsUpdateIgnored(mp.Id);
+
         // ---- 一键更新全部 ----
         //   StartMarketInstall 的 _marketBusyId 闸一口只吃一个下载 ⇒ 队列逐个走：
         //   上一份安装任务的 finally 会 PostAsyncRerender，渲染入口（Render 里）接着踢下一条 ——
@@ -1556,6 +1433,9 @@ namespace NotchPeninsula
         private bool _updateAllRunning;
         private int _updateAllTotal;
         private bool _hoveredMarketUpdateAll;
+        // 「全部更新」被外部动作（通知按钮 / 协议）提前点下、但市场数据还没回来时挂在这里，
+        // 等数据落地的那一帧再真正入队（见 RenderCore）。
+        private bool _pendingUpdateAll;
 
         private string UpdateAllProgressText
         {
@@ -1572,7 +1452,7 @@ namespace NotchPeninsula
             if (_updateAllRunning || _marketBusyId.Length > 0) return;
             _updateAllQueue.Clear();
             foreach (var mp in _marketPlugins)
-                if (IsUpdatable(mp)) _updateAllQueue.Add(mp);
+                if (IsNotifiable(mp)) _updateAllQueue.Add(mp);
             if (_updateAllQueue.Count == 0) return;
             _updateAllTotal = _updateAllQueue.Count;
             _updateAllRunning = true;
@@ -1587,7 +1467,7 @@ namespace NotchPeninsula
             {
                 var mp = _updateAllQueue[0];
                 _updateAllQueue.RemoveAt(0);
-                if (!IsUpdatable(mp)) continue;
+                if (!IsNotifiable(mp)) continue;
                 StartMarketInstall(mp);
                 return;
             }

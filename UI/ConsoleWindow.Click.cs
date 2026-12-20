@@ -211,9 +211,11 @@ namespace NotchPeninsula
                         if (_marketError.Length > 0 && !_marketFetching) _marketTriedFetch = false;   // 上次拉取失败：这次重试
                         EnsureMarketData();
                     }
+                    PluginUpdateWatcher.RefreshNow();   // 顺手让后台提醒的计数跟上
                 }
             }
 
+            BeginPageFade();   // 页签真的换了：卡片自上而下依次淡入
             Render();
         }
 
@@ -1068,6 +1070,13 @@ namespace NotchPeninsula
                 Program.SaveSetting("MspEnabled", MspNotchBridge.IsEnabled ? 1 : 0);
                 Render();
             }
+            else if (_pageAnimToggleHovered)
+            {
+                // 切换页动画：只影响「切页签时的卡片交错出场」，与开场分镜无关。
+                AnimationProfile.PageSwitchAnim = !AnimationProfile.PageSwitchAnim;
+                Program.SaveSetting(AnimationProfile.PageSwitchKey, AnimationProfile.PageSwitchAnim ? 1 : 0);
+                Render();
+            }
             else if (_dropdownHovered)
             {
                 _dropdownOpen = true; Render();
@@ -1180,6 +1189,10 @@ namespace NotchPeninsula
                 else if (IsConfirmDialogOpen)
                 {
                     HandleConfirmDialogClick();
+                }
+                else if (HandlePluginNotifyClick(clickX, clickY))
+                {
+                    // 「更新提醒」卡：4 个渠道开关 / 逐条忽略，已在内部处理并重绘
                 }
                 else if (_hoveredPluginAction != -1)
                 {

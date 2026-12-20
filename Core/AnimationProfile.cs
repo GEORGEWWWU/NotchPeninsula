@@ -5,11 +5,27 @@ namespace NotchPeninsula
     /// 0 完整 = 全动画（图标 + 全称 + 高亮 + 收拢）/ 1 默认 = 部分（只放图标 + NPS 缩写）/ 2 性能 = 默认界面（不播开场动画）。
     ///
     /// <para>⚠ 只控制开场分镜，<b>不再影响其它任何动画</b>：侧栏滑动、行悬停、提醒淡入、静默缩放、
-    /// 实况窗等全部保持默认时长。Duration / AnimationsEnabled 仅为兼容旧调用点保留，行为恒为默认。</para>
+    /// 实况窗、岛体（通知 / 感知条 / 全屏自动隐藏）等全部保持默认时长。
+    /// Duration / AnimationsEnabled 仅为兼容旧调用点保留，行为恒为默认。</para>
     /// </summary>
     public static class AnimationProfile
     {
         public const string SettingKey = "AnimationLevel";
+
+        /// <summary>设置页「切换页动画」开关（注册表键）。</summary>
+        public const string PageSwitchKey = "PageSwitchAnim";
+
+        private static bool _pageSwitchAnim = true;
+
+        /// <summary>
+        /// 设置界面切页时的卡片交错出场（Stagger）。默认开；关掉后切页直接显示，不播任何动效。
+        /// 与上面的开场档位无关 —— 那是「打开设置中心时」的分镜，这是「切页签时」的卡片动画。
+        /// </summary>
+        public static bool PageSwitchAnim
+        {
+            get => _pageSwitchAnim;
+            set => _pageSwitchAnim = value;
+        }
 
         public const int Effects = 0;       // 完整：全动画
         public const int Default = 1;       // 默认：部分（图标 + NPS）

@@ -169,7 +169,9 @@ internal static unsafe class LiquidRustRenderer
         public SKBitmap? Result;
         public long LastUse;
     }
-    private const int ResultCacheCap = 2;
+    // 合成结果缓存容量：岛体 + 实况窗气泡 + 面板弹出态 + 悬停态至少 4 种几何会交替出现，
+    // 容量只留 2 会立刻互相顶掉 → 每帧都全量重合成（玻璃卡顿的主因之一）。每槽约 0.5~1MB。
+    private const int ResultCacheCap = 4;
     private static readonly List<ResultSlot> _results = new();
 
     private static ResultSlot? FindResult(int version, SKRect src, float w, float h,
@@ -209,6 +211,18 @@ internal static unsafe class LiquidRustRenderer
             RT = radiusTop, RB = radiusBottom, Flare = flare,
             Result = result, LastUse = Environment.TickCount64,
         });
+    }
+
+    /// <summary>
+    /// 作废当前这张合成结果。材质切换（插件背景 ↔ 液态玻璃重制版）必须调用：
+    /// 缓存键里只有「背板版本 + 几何」，窗口没动、桌面也没动时它会一直复用上一张，
+    /// 而上一张可能是切换瞬间「岛体还在捕获里」的那一帧 —— 表现就是玻璃里永久带着岛体自身（重影）。
+    /// </summary>
+    internal static void InvalidateComposeCache()
+    {
+        // 只丢引用、不 Dispose：本方法由 UI 线程（材质切换）调用，而渲染线程可能正拿着
+        // 上一次返回的位图在画，直接 Dispose 会崩。材质切换是低频操作，交给 GC 回收即可。
+        _results.Clear();
     }
 
     internal static SKBitmap? Compose(SKImage backdrop, int version, SKRect src, float w, float h,

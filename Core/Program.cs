@@ -45,6 +45,13 @@ namespace NotchPeninsula
                     // 通知捕获方式：缺省 0=数据库直读（老版本升级也自动走数据库），1=轮询。
                     ToastCaptureConfig.Load((int)key.GetValue(ToastCaptureConfig.SettingKey, ToastCaptureConfig.Database));
                     NotchWindow.IsToastEnabled = (int)key.GetValue("ToastEnabled", 1) != 0;
+                    // 设置页切页动画（卡片交错出场，默认开）
+                    AnimationProfile.PageSwitchAnim = (int)key.GetValue(AnimationProfile.PageSwitchKey, 1) != 0;
+                    // 插件更新提醒的 4 个渠道开关（默认全开，见设置-插件页）。
+                    PluginUpdateWatcher.NotifySystem = (int)key.GetValue("PluginNotifySystem", 1) != 0;
+                    PluginUpdateWatcher.NotifyInApp = (int)key.GetValue("PluginNotifyInApp", 1) != 0;
+                    PluginUpdateWatcher.NotifyMenu = (int)key.GetValue("PluginNotifyMenu", 1) != 0;
+                    PluginUpdateWatcher.NotifyBadge = (int)key.GetValue("PluginNotifyBadge", 1) != 0;
                     SystemAwareness.UserEnabled = (int)key.GetValue("SystemAwarenessEnabled", 0) != 0;
                     // P5：感知内置项逐项显隐（缺省全开）
                     foreach (var cat in SystemAwareness.BuiltinCategories)
@@ -413,7 +420,11 @@ namespace NotchPeninsula
             {
                 if (!createdNew)
                 {
-                    return; // 极速退出，不分配任何多余内存，不执行任何初始化
+                    // 已有一个实例在跑：如果这次是被 Toast 按钮 / nps:// 协议唤起的，
+                    // 把动作广播给那个实例，然后极速退出（不初始化任何东西）。
+                    int code = PluginUpdateWatcher.ActionFromArgs(args);
+                    if (code != 0) PluginUpdateWatcher.BroadcastAction(code);
+                    return;
                 }
 
                 // 支持多屏幕不同缩放自动适应
@@ -458,6 +469,24 @@ namespace NotchPeninsula
 
                 // 启动时异步静默检测更新，不阻塞主线程
                 UpdateManager.StartSilentCheck();
+
+                // 插件更新提醒：注册协议动作消息 + 后台定时检查（首查 2 分钟，此后每 6 小时）。
+                PluginUpdateWatcher.EnsureActionMessage();
+                PluginUpdateWatcher.Start();
+                // 本进程自己就是被协议唤起的那一个（NPS 没在跑）：等窗口起来后再执行动作，
+                // 避免在 NotchWindow / 渲染器还没建好时就去开设置窗。
+                int startupAction = PluginUpdateWatcher.ActionFromArgs(args);
+                if (startupAction != 0)
+                {
+                    // 用线程池定时器而不是 WinForms Timer：后者要靠消息泵，这里没有独立的 WinForms 循环。
+                    // 到点后 HandleAction 会自己把动作切回 UI 线程（见 ConsoleWindow.RunOnUi）。
+                    System.Threading.Timer? actionTimer = null;
+                    actionTimer = new System.Threading.Timer(_ =>
+                    {
+                        actionTimer?.Dispose();
+                        PluginUpdateWatcher.HandleAction(startupAction);
+                    }, null, 1200, System.Threading.Timeout.Infinite);
+                }
 
                 // 死会话规则：先同步读缓存 / 内置兜底（毫秒级），再后台静默拉一次。
                 // 失败不弹窗、不打扰：规则更新是「锦上添花」，不能拖慢或打断启动。
