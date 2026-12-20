@@ -242,6 +242,7 @@ namespace NotchPeninsula
             bool newSilentHotkeyToggleHovered = false; // 同一张卡的总开关
             bool newMspToggleHovered = false; // 「MSP 接入（实验性）」
             bool newMspWikiHovered = false;   // 「实验性」标签右边的外链图标
+            bool newPageAnimToggleHovered = false;   // 「切换页动画」开关
             bool newMonitorDropdownHovered = false;
             int newHoveredMonitorDropdownIndex = -1;
             bool newToastModeDropdownHovered = false;
@@ -401,6 +402,12 @@ namespace NotchPeninsula
                 float animSegY = TITLE_BAR_HEIGHT + ANIM_CARD_Y + (TOGGLE_CARD_H - ANIM_SEG_H) / 2f;
                 if (x >= AnimSegX && x <= AnimSegX + ANIM_SEG_W && y >= animSegY && y <= animSegY + ANIM_SEG_H)
                     newAnimLevelHovered = SegmentIndexAt(AnimLevelLabels, ANIM_SEG_W, fitLabels: true, x - AnimSegX);
+
+                // 切换页动画：卡片行首的开关
+                if (x >= LeftColumnRight - 62 && x <= LeftColumnRight - 14
+                    && y >= TITLE_BAR_HEIGHT + PAGE_ANIM_CARD_Y + ROW_ANCHOR_Y - TOGGLE_TRACK_H / 2f
+                    && y <= TITLE_BAR_HEIGHT + PAGE_ANIM_CARD_Y + ROW_ANCHOR_Y + TOGGLE_TRACK_H / 2f)
+                    newPageAnimToggleHovered = true;
             }
             else if (_selectedTab == 1) // 显示设置
             {
@@ -992,6 +999,7 @@ namespace NotchPeninsula
                 newSilentHotkeyToggleHovered != _silentHotkeyToggleHovered ||
                 newMspToggleHovered != _mspToggleHovered ||
                 newMspWikiHovered != _mspWikiHovered ||
+                newPageAnimToggleHovered != _pageAnimToggleHovered ||
                 newHoveredPluginAction != _hoveredPluginAction ||
                 newHoveredPluginToggle != _hoveredPluginToggle ||
                 newHoveredPluginReload != _hoveredPluginReload ||
@@ -1101,6 +1109,7 @@ namespace NotchPeninsula
                 _mspToggleHovered = newMspToggleHovered;
                 _mspWikiHovered = newMspWikiHovered;
                 _hoveredPluginAction = newHoveredPluginAction;
+                _pageAnimToggleHovered = newPageAnimToggleHovered;
                 _hoveredPluginToggle = newHoveredPluginToggle;
                 _hoveredPluginReload = newHoveredPluginReload;
                 _hoveredPluginRemove = newHoveredPluginRemove;

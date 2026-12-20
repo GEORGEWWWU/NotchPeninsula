@@ -97,6 +97,8 @@ public sealed class PluginManager
 
     private const string RegistryBase = @"SOFTWARE\NotchPeninsula";
     private const string DisabledListValue = "Plugins_Disabled";
+    // 「忽略更新」清单：只影响提醒 / 一键更新，不影响市场页手动点单条「更新」。
+    private const string UpdateIgnoredListValue = "Plugins_UpdateIgnored";
     private const string OrderListValue = "Plugins_Order";
     private const string HiddenListValue = "Plugins_Hidden";
     private const string SilentHiddenListValue = "Plugins_SilentHidden";
@@ -115,6 +117,8 @@ public sealed class PluginManager
     private int _loadBatchTotal;
     private readonly Stopwatch _loadBatchClock = new();
     private readonly HashSet<string> _disabled = new(StringComparer.OrdinalIgnoreCase);
+    // 用户勾了「忽略更新」的插件（按市场 Id 记）：不提醒、不进一键更新。
+    private readonly HashSet<string> _updateIgnored = new(StringComparer.OrdinalIgnoreCase);
     // 插件照常运行（不卸载、不禁用），下次启动也保持不显示。
     private readonly HashSet<string> _hidden = new(StringComparer.OrdinalIgnoreCase);
 
@@ -177,6 +181,7 @@ public sealed class PluginManager
         LoadSilentHiddenList();
         LoadOrderList();
         LoadNameCache();
+        LoadUpdateIgnoredList();
     }
 
     // ---- 生命周期 ----
@@ -1747,6 +1752,61 @@ public sealed class PluginManager
             key?.SetValue(DisabledListValue, raw);
         }
         catch (Exception ex) { Logger.Error("[PluginManager] 保存插件禁用清单失败", ex); }
+    }
+
+    // ---- 忽略更新（只作用于提醒与一键更新，市场页手动「更新」照常可用） ----
+
+    private void LoadUpdateIgnoredList()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RegistryBase);
+            var raw = key?.GetValue(UpdateIgnoredListValue) as string;
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            foreach (var item in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                _updateIgnored.Add(item);
+        }
+        catch (Exception ex) { Logger.Error("[PluginManager] 读取忽略更新清单失败", ex); }
+    }
+
+    private void SaveUpdateIgnoredList()
+    {
+        try
+        {
+            string raw;
+            lock (_lock) raw = string.Join(";", _updateIgnored);
+            using var key = Registry.CurrentUser.CreateSubKey(RegistryBase);
+            key?.SetValue(UpdateIgnoredListValue, raw);
+        }
+        catch (Exception ex) { Logger.Error("[PluginManager] 保存忽略更新清单失败", ex); }
+    }
+
+    /// <summary>该市场插件是否被用户勾了「忽略更新」。</summary>
+    public bool IsUpdateIgnored(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        lock (_lock) return _updateIgnored.Contains(key);
+    }
+
+    /// <summary>设置 / 取消「忽略更新」，立即落盘，并让市场计数与后台提醒重新算一次。</summary>
+    public void SetUpdateIgnored(string key, bool ignored)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        bool changed;
+        lock (_lock)
+        {
+            changed = ignored ? _updateIgnored.Add(key) : _updateIgnored.Remove(key);
+        }
+        if (!changed) return;
+        SaveUpdateIgnoredList();
+        Logger.Info($"[插件更新] 忽略清单变更：{key} → {(ignored ? "忽略" : "跟随提醒")}");
+        RaiseChanged();
+    }
+
+    /// <summary>忽略清单快照（设置页要按它画勾选）。</summary>
+    public IReadOnlyCollection<string> UpdateIgnoredKeys
+    {
+        get { lock (_lock) return _updateIgnored.ToArray(); }
     }
 
     private void LoadNameCache()

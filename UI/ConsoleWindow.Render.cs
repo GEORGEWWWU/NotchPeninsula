@@ -8,11 +8,21 @@ namespace NotchPeninsula
     public partial class ConsoleWindow
     {
         // 侧栏「插件市场」可更新提示：
-        // 展开态在按钮内部最右侧与文本同行显示灰底白字角标（>9 显示 9+）；折叠态仅显示最小红点指示器。
+        // 平时是黄色数字角标（>9 显示 9+）；鼠标悬停在这一行时展开成黄色胶囊，
+        // 显示「当前有 n 个插件需要更新」，文字超宽就跑马灯；离开自动收回。
         // 纯展示，不单独吃点击（整行本来就是页签热区）。
+        private static readonly SKColor MarketBadgeFill = new SKColor(245, 166, 35);
+        private static readonly SKColor MarketBadgeText = new SKColor(38, 30, 8);
+
+        // 展开进度：0 = 数字角标，1 = 完整胶囊（推进在 TickDisplayHoverAnim 里，见 Render.cs）
+        private float _marketBadgeT;
+
         private void DrawMarketTabBadge(SKCanvas canvas, float rowTop)
         {
-            // 折叠途中两端交叉淡化：角标（贴右缘）→ 红点（贴图标），不硬切。
+            int n = PluginUpdateWatcher.BadgeCount;   // 渠道关闭 = 0，角标整块不画
+            if (n <= 0) return;
+
+            // 折叠途中两端交叉淡化：角标（贴右缘）→ 黄点（贴图标），不硬切。
             float p = SidebarCollapseT;
             float badgeAlpha = 1f - Math.Clamp(p * 1.6f, 0f, 1f);
             float dotAlpha = Math.Clamp((p - 0.35f) * 1.6f, 0f, 1f);
@@ -20,28 +30,65 @@ namespace NotchPeninsula
             if (dotAlpha > 0.01f)
             {
                 const float dotRadius = 2.5f;
-                _dynamicFillPaint.Color = new SKColor(232, 64, 56, (byte)(255 * dotAlpha));
+                _dynamicFillPaint.Color = MarketBadgeFill.WithAlpha((byte)(255 * dotAlpha));
                 canvas.DrawCircle(SidebarIconCenterX + 10f, rowTop + 9f, dotRadius, _dynamicFillPaint);
             }
             if (badgeAlpha <= 0.01f) return;
 
-            string text = MarketUpdateCount > 9 ? "9+" : MarketUpdateCount.ToString();
+            string number = n > 9 ? "9+" : n.ToString();
+            string full = $"当前有 {n} 个插件需要更新";
+
             const float badgeH = 13f;
             _dynamicTextPaint.TextSize = 9.5f;
-            float tw = _dynamicTextPaint.MeasureText(text);
-            float w = Math.Max(tw + 8f, badgeH);
+            float numW = Math.Max(_dynamicTextPaint.MeasureText(number) + 8f, badgeH);
             float right = TabButtonRight - 8f;
+            float leftLimit = TabButtonLeft + 40f;                 // 让开左侧图标
+            float fullW = Math.Min(_dynamicTextPaint.MeasureText(full) + 14f, MathF.Max(numW, right - leftLimit));
+
+            float t = Math.Clamp(_marketBadgeT, 0f, 1f);
+            float w = numW + (fullW - numW) * t;
             float centerY = rowTop + 24f - TEXT_INK_MID_OFFSET;
             var r = new SKRect(right - w, centerY - badgeH / 2f, right, centerY + badgeH / 2f);
 
-            _dynamicFillPaint.Color = _isLightAppearance
-                ? new SKColor(0, 0, 0, (byte)(112 * badgeAlpha))
-                : new SKColor(255, 255, 255, (byte)(55 * badgeAlpha));
+            _dynamicFillPaint.Color = MarketBadgeFill.WithAlpha((byte)(232 * badgeAlpha));
             canvas.DrawRoundRect(r, badgeH / 2f, badgeH / 2f, _dynamicFillPaint);
 
-            _dynamicTextPaint.Color = new SKColor(255, 255, 255, (byte)(255 * badgeAlpha));
-            _dynamicTextPaint.TextAlign = SKTextAlign.Center;
-            canvas.DrawText(text, r.MidX, r.MidY - MeasureInkMidY(_dynamicTextPaint, text), _dynamicTextPaint);
+            // 数字：展开时淡出
+            float numAlpha = (1f - Math.Clamp(t * 1.6f, 0f, 1f)) * badgeAlpha;
+            if (numAlpha > 0.01f)
+            {
+                _dynamicTextPaint.Color = MarketBadgeText.WithAlpha((byte)(255 * numAlpha));
+                _dynamicTextPaint.TextAlign = SKTextAlign.Center;
+                canvas.DrawText(number, r.MidX, r.MidY - MeasureInkMidY(_dynamicTextPaint, number), _dynamicTextPaint);
+                _dynamicTextPaint.TextAlign = SKTextAlign.Left;
+            }
+
+            // 文案：展开时淡入；超宽跑马灯（同一段字画两遍，保证接缝处不断档）
+            float txtAlpha = Math.Clamp((t - 0.15f) / 0.55f, 0f, 1f) * badgeAlpha;
+            if (txtAlpha > 0.01f)
+            {
+                _dynamicTextPaint.Color = MarketBadgeText.WithAlpha((byte)(255 * txtAlpha));
+                float textW = _dynamicTextPaint.MeasureText(full);
+                float maxW = r.Width - 10f;
+                canvas.Save();
+                canvas.ClipRect(r);
+                if (textW <= maxW)
+                {
+                    float tx = r.Left + (r.Width - textW) / 2f;
+                    canvas.DrawText(full, tx, r.MidY - MeasureInkMidY(_dynamicTextPaint, full), _dynamicTextPaint);
+                }
+                else
+                {
+                    const float gap = 26f, speed = 26f;             // px/s
+                    float cycle = textW + gap;
+                    float off = Environment.TickCount64 / 1000f * speed % cycle;
+                    float y = r.MidY - MeasureInkMidY(_dynamicTextPaint, full);
+                    float x0 = r.Right - off;
+                    canvas.DrawText(full, x0, y, _dynamicTextPaint);
+                    canvas.DrawText(full, x0 + cycle, y, _dynamicTextPaint);
+                }
+                canvas.Restore();
+            }
 
             // 共用画笔复位：侧栏后面还有别的文字要画
             _dynamicTextPaint.TextAlign = SKTextAlign.Left;
@@ -509,6 +556,18 @@ namespace NotchPeninsula
             // 侧栏宽度动画同理：还在滑就继续供帧。
             if (SidebarAnimating) animating = true;
 
+            // 侧栏「插件市场」角标：悬停在那一行时展开成胶囊；已展开时跑马灯需要持续供帧。
+            float badgeTarget = _hoveredTab == 7 && PluginUpdateWatcher.BadgeCount > 0 ? 1f : 0f;
+            if (Math.Abs(badgeTarget - _marketBadgeT) > 0.005f)
+            {
+                _marketBadgeT += (badgeTarget - _marketBadgeT) * 0.3f;
+                animating = true;
+            }
+            else if (badgeTarget >= 1f)
+            {
+                animating = true;   // 文字必然超宽（侧栏只有 160 宽），跑马灯要一直走
+            }
+
             // 分镜 / 引导覆盖层还在播：它自己就是唯一的动画源，继续供帧。
             if (TickIntroOverlay()) animating = true;
 
@@ -632,6 +691,157 @@ namespace NotchPeninsula
             IsAntialias = true
         };
 
+        // ---- 切页卡片交错出场（Stagger）----
+        // 只在「页签真的换了」时播一次；滚动 / 数据刷新不重放。
+        // 动效语义（用户定稿）：每张卡「一张接一张蹦出来」，相邻两张间隔 0.05s。
+        // 实现方式：整页先画进离屏面 → 底图把卡片区域挖空 → 再按卡片顺序逐张带位移/透明度贴回去。
+        // 这样不需要改任何页内绘制代码，所有页签（含市场页）自动一致。
+        private const float PageStaggerMs = 50f;       // 相邻卡片的起跳间隔
+        private const float PageStaggerDurMs = 420f;   // 单张卡片的蹦出时长
+        private const float PageStaggerRise = 18f;     // 起跳位移（从下方 18px 蹦上来）
+        private const int PageStaggerMaxIndex = 12;    // 兜底上限，正常一页的卡片数远小于它
+
+        private long _pageFadeStart;              // 0 = 没有在播
+        private SKSurface? _pageFadeSurface;
+        private SKPaint? _pageFadePaint;
+        private int _pageFadeW, _pageFadeH;
+
+        private readonly List<SKRect> _pageCards = new(16);   // 本帧画到的卡片矩形（按绘制顺序）
+        private readonly SKPath _pageHolePath = new();        // 挖空用的卡片并集
+        private bool _collectPageCards;
+
+        private static float EaseOutBack(float t)
+        {
+            const float c1 = 1.70158f;
+            const float c3 = c1 + 1f;
+            float p = t - 1f;
+            return 1f + c3 * p * p * p + c1 * p * p;
+        }
+
+        private void BeginPageFade()
+        {
+            if (!AnimationProfile.PageSwitchAnim) { _pageFadeStart = 0; return; }
+            _pageFadeStart = Environment.TickCount64;
+            StartDisplayHoverAnim();   // 15ms 节拍供帧，播完自然停
+        }
+
+        private bool EnsurePageFadeSurface()
+        {
+            if (_pageFadeSurface != null && _pageFadeW == _scaledWidth && _pageFadeH == _scaledHeight) return true;
+
+            _pageFadeSurface?.Dispose();
+            _pageFadeSurface = null;
+            var info = new SKImageInfo(_scaledWidth, _scaledHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+            _pageFadeSurface = SKSurface.Create(info);
+            _pageFadeW = _pageFadeSurface == null ? 0 : _scaledWidth;
+            _pageFadeH = _pageFadeSurface == null ? 0 : _scaledHeight;
+            return _pageFadeSurface != null;
+        }
+
+        private void DisposePageFadeSurface()
+        {
+            _pageFadeSurface?.Dispose();
+            _pageFadeSurface = null;
+            _pageFadeW = _pageFadeH = 0;
+        }
+
+        /// <summary>页内容分派（原来直接写在 RenderCore 里，抽出来是为了淡入时能画到离屏面上）。</summary>
+        private void RenderPageContent(SKCanvas canvas)
+        {
+            if (_selectedTab == 0) RenderTabGeneral(canvas);
+            else if (_selectedTab == 1) RenderTabDisplay(canvas);
+            else if (_selectedTab == 2) RenderTabMedia(canvas);
+            else if (_selectedTab == 3) RenderTabInteraction(canvas);
+            else if (_selectedTab == 4) RenderTabAbout(canvas);
+            else if (_selectedTab == 5) RenderTabPersonalize(canvas);
+            else if (_selectedTab == 6) RenderTabPlugins(canvas);
+            else if (_selectedTab == 7) RenderTabMarket(canvas);
+            else if (_selectedTab == 8) RenderTabLiveWindows(canvas);
+            else if (_selectedTab == 9) RenderTabSilentMode(canvas);
+            else if (_selectedTab == 10) RenderTabJsCompat(canvas);
+        }
+
+        /// <summary>画页内容：淡入期间走离屏 + 分带合成，平时直接画。</summary>
+        private void DrawPageContentWithFade(SKCanvas canvas)
+        {
+            long start = _pageFadeStart;
+            if (start == 0 || !EnsurePageFadeSurface())
+            {
+                _pageFadeStart = 0;
+                RenderPageContent(canvas);
+                return;
+            }
+
+            var fade = _pageFadeSurface!;
+            var fc = fade.Canvas;
+            fc.ResetMatrix();
+            fc.Clear(SKColors.Transparent);
+            fc.Scale(_dpiScale);
+
+            // 画页内容的同时把卡片矩形按绘制顺序收集起来（DrawSettingsCard 里挂钩）。
+            _pageCards.Clear();
+            _collectPageCards = true;
+            try { RenderPageContent(fc); }
+            finally { _collectPageCards = false; }
+            fc.Flush();
+
+            _pageFadePaint ??= new SKPaint { Color = SKColors.White, IsAntialias = true };
+            _pageFadePaint.FilterQuality = SKFilterQuality.Medium;
+
+            using var snap = fade.Snapshot();
+            var src = new SKRect(0, 0, _scaledWidth, _scaledHeight);
+            var dst = new SKRect(0, 0, WIDTH, HEIGHT);
+
+            long elapsed = Environment.TickCount64 - start;
+
+            if (_pageCards.Count == 0)
+            {
+                // 这一页没有卡片（纯文字页）：整体淡入兜底，别让切页变成硬切。
+                float t = Math.Clamp(elapsed / PageStaggerDurMs, 0f, 1f);
+                _pageFadePaint.Color = SKColors.White.WithAlpha((byte)(255 * t));
+                canvas.DrawImage(snap, src, dst, _pageFadePaint);
+                if (elapsed < PageStaggerDurMs + 100) StartDisplayHoverAnim();
+                else _pageFadeStart = 0;
+                return;
+            }
+
+            // ① 底图：把卡片区域挖掉，避免卡片被画两遍（也保证还没起跳的卡片先不出现）。
+            _pageHolePath.Rewind();
+            foreach (var r in _pageCards)
+                _pageHolePath.AddRoundRect(r, SettingsCardRadius, SettingsCardRadius);
+            _pageFadePaint.Color = SKColors.White;
+            canvas.Save();
+            canvas.ClipPath(_pageHolePath, SKClipOperation.Difference, true);
+            canvas.DrawImage(snap, src, dst, _pageFadePaint);
+            canvas.Restore();
+
+            // ② 卡片：按顺序各带自己的起跳时间，位移 + 透明度 + 轻微回弹。
+            float lastStartMs = 0f;
+            for (int i = 0; i < _pageCards.Count; i++)
+            {
+                float startMs = Math.Min(i, PageStaggerMaxIndex) * PageStaggerMs;
+                if (startMs > lastStartMs) lastStartMs = startMs;
+
+                float t = Math.Clamp((elapsed - startMs) / PageStaggerDurMs, 0f, 1f);
+                if (t <= 0f) continue;
+
+                float e = EaseOutBack(t);
+                float dy = (1f - e) * PageStaggerRise;
+                var r = _pageCards[i];
+
+                _pageFadePaint.Color = SKColors.White.WithAlpha((byte)(255 * Math.Clamp(t * 2.2f, 0f, 1f)));
+                canvas.Save();
+                // 命中区跟着卡片一起下移，否则蹦出过程中卡片边缘会被裁掉一条。
+                canvas.ClipRect(new SKRect(r.Left, r.Top + dy, r.Right, r.Bottom + dy));
+                canvas.Translate(0, dy);
+                canvas.DrawImage(snap, src, dst, _pageFadePaint);
+                canvas.Restore();
+            }
+
+            if (elapsed < lastStartMs + PageStaggerDurMs + 120) StartDisplayHoverAnim();   // 播完之前一直要帧
+            else { _pageFadeStart = 0; _pageCards.Clear(); }
+        }
+
         // 侧边栏重排与分割线绘制
         private void RenderSidebar(SKCanvas canvas)
         {
@@ -668,7 +878,7 @@ namespace NotchPeninsula
                     _uiTextPaint.Color = baseColor;
                 }
 
-                if (tab == 7 && MarketUpdateCount > 0)
+                if (tab == 7)
                     DrawMarketTabBadge(canvas, top);
             }
 
@@ -997,6 +1207,11 @@ namespace NotchPeninsula
             float animSegY = TITLE_BAR_HEIGHT + ANIM_CARD_Y + (TOGGLE_CARD_H - ANIM_SEG_H) / 2f;
             DrawSegmented(canvas, AnimSegX, animSegY, ANIM_SEG_W, ANIM_SEG_H,
                 AnimLevelLabels, AnimationProfile.IntroLevel, _animLevelHovered, fitLabels: true);
+
+            // 切换页动画：与「开场分镜」是两件事 —— 这是切页签时卡片一张接一张蹦的动效，可单独关。
+            DrawToggleCard(canvas, PAGE_ANIM_CARD_Y, "切换页动画",
+                "切页签时卡片依次弹出（间隔 0.05s，关掉即直接显示）",
+                AnimationProfile.PageSwitchAnim, _pageAnimToggleHovered, leftColumn: true);
         }
 
         private void DrawDropdownBox(SKCanvas canvas, float x, float y, float w, float h,
@@ -2031,6 +2246,9 @@ namespace NotchPeninsula
             DrawPluginButton(0, "导入插件", CONTENT_TEXT_X, actBtnY, PluginActionBtnW);
             DrawPluginButton(1, "打开目录", CONTENT_TEXT_X + PluginActionBtnW + PluginActionGap, actBtnY, PluginActionBtnW);
             DrawPluginButton(2, "插件市场", CONTENT_TEXT_X + (PluginActionBtnW + PluginActionGap) * 2f, actBtnY, PluginActionBtnW);
+
+            // ── 更新提醒卡（4 渠道开关 + 可更新插件逐条忽略）──
+            DrawPluginNotifyCard(canvas);
 
             // ── 已安装插件列表卡片（可滚动，整卡高度）──
             GetPluginListCardTop(out float listY);

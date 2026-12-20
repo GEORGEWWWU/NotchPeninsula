@@ -194,7 +194,11 @@ namespace NotchPeninsula
         private const double SpringFrequency = 2.65;
         private const double SpringDecay = 10.8;
         // 性能档压到极小值 → 一帧内必然越过 duration，直接落终点；其余档保持 0.450。
-        private static double SpringDurationSeconds => AnimationProfile.Duration(0.450);
+        // 岛体动画时长**不跟随动画档位**（用户定稿）：性能档一度把它压到 0.0001s，
+        // 于是岛体宽高 / 位移在一帧内瞬跳，内容重排看起来就是「岛上内容一卡一卡的」，
+        // 还会和「全屏自动隐藏」的隐身时序打架（进全屏后画面停在最后一帧，退出全屏才恢复）。
+        // 档位只负责设置窗口动效与品牌分镜，岛体恒定走默认档的节奏。
+        private static double SpringDurationSeconds => 0.450;
 
         private static double SpringEase(double elapsedSeconds)
             => 1.0 - Math.Cos(SpringFrequency * elapsedSeconds * 2.0 * Math.PI) * Math.Exp(-SpringDecay * elapsedSeconds);
@@ -935,6 +939,12 @@ namespace NotchPeninsula
 
         private static NotchWindow? _liveInstance;
 
+        /// <summary>
+        /// UI 线程的 Dispatcher（窗口还没建时为 null）。
+        /// 后台线程（插件更新检查、协议进程广播）要动设置窗必须经它切回去。
+        /// </summary>
+        public static System.Windows.Threading.Dispatcher? UiDispatcher => _liveInstance?._dispatcher;
+
         // 抓屏线程发布新背板后用它把渲染线程从等待里立刻叫醒：
         // 不叫的话新背景要白等到下一个刷新周期（60Hz 最多 16.7ms），
         // 而这一项正好是「0ms 档看起来还是不跟手」的主要来源。
@@ -1032,6 +1042,37 @@ namespace NotchPeninsula
             {
                 Error("[提示音] 投递异常", ex);
             }
+        }
+
+        /// <summary>
+        /// 插件更新提醒（内置提醒渠道）：在岛上弹一条，点正文去插件市场，点「全部更新」直接开跑。
+        /// 线程无关 —— 后台检查线程直接调它，内部投递到 UI 线程。
+        /// </summary>
+        public static void ShowPluginUpdateReminder(int count, string names)
+        {
+            var win = _liveInstance;
+            if (win == null || count <= 0) return;
+            win.ShowPluginUpdateReminderCore(count, names);
+        }
+
+        private void ShowPluginUpdateReminderCore(int count, string names)
+        {
+            if (!_dispatcher.CheckAccess()) { _dispatcher.BeginInvoke(() => ShowPluginUpdateReminderCore(count, names)); return; }
+            if (!IsToastEnabled) return;
+
+            var toast = new ToastData
+            {
+                AppName = "插件更新",
+                Title = $"{count} 个插件可更新",
+                Body = (string.IsNullOrWhiteSpace(names) ? "点击打开插件市场" : names + " 有新版本"),
+                ProcessName = "PluginUpdate",
+                NotificationId = (uint)Environment.TickCount,
+                Duration = TimeSpan.FromSeconds(10),
+                OnClick = () => ConsoleWindow.OpenMarketTab(),
+                ActionLabel = "全部更新",
+                OnAction = () => ConsoleWindow.StartUpdateAllFromWatcher(),
+            };
+            ShowLocalToast(toast);
         }
 
         private void OnToastDetected(ToastData toast)
@@ -1726,13 +1767,12 @@ namespace NotchPeninsula
             }
 
                 float targetFullHide = shouldHide && !slideOutHide ? 0f : 1f;
-                if (AnimationProfile.AnimationsEnabled)
-                {
-                    Renderer.FullHideAlpha += (targetFullHide - Renderer.FullHideAlpha) * 0.18f;
-                    if (Renderer.FullHideAlpha < 0.01f) Renderer.FullHideAlpha = 0f;
-                    if (Renderer.FullHideAlpha > 0.99f) Renderer.FullHideAlpha = 1f;
-                }
-                else Renderer.FullHideAlpha = targetFullHide;   // 性能档：不淡入淡出，直接显隐
+                // 显隐一律走缓动（不跟动画档位）：瞬跳会让「全透明帧已上屏」和「窗口隐藏」
+                // 挤在同一帧里完成，与全屏自动隐藏的滑出/隐身时序抢跑 —— 用户实测的
+                // 「进全屏后岛体卡住、退出全屏才恢复」就是这个时序错位。
+                Renderer.FullHideAlpha += (targetFullHide - Renderer.FullHideAlpha) * 0.18f;
+                if (Renderer.FullHideAlpha < 0.01f) Renderer.FullHideAlpha = 0f;
+                if (Renderer.FullHideAlpha > 0.99f) Renderer.FullHideAlpha = 1f;
 
                 // 二维 (X轴宽度与Y轴高度) 弹簧动画逻辑
                 // 媒体已交给左侧实况窗时，主岛按「没有媒体」处理：不重复显示、宽度退回普通内容。
@@ -1765,9 +1805,9 @@ namespace NotchPeninsula
                     if (sinceLastSwitchMs >= 300.0) _stateChangedAtTs = stateNowTs;
                 }
                 double sinceSwitchMs = (stateNowTs - _stateChangedAtTs) * 1000.0 / Stopwatch.Frequency;
-                float transitionAlpha = AnimationProfile.AnimationsEnabled
-                    ? (float)Math.Clamp(sinceSwitchMs / 300.0, 0, 1)
-                    : 1f;   // 性能档：状态切换不叠化，直接显示新内容
+                // 状态切换始终叠化 300ms：性能档曾经的「直接显示」会让新内容在一帧内顶掉旧内容，
+                // 与媒体元数据的更新节奏错开时就是肉眼可见的跳帧。
+                float transitionAlpha = (float)Math.Clamp(sinceSwitchMs / 300.0, 0, 1);
 
                 // 叠化进度起不来 = 内容整块全透明（布局与命中不受影响，看着就是「宽度在、什么都不显示」）。
                 if (transitionAlpha < 0.031f && stateNowMs - _alphaZeroLogMs >= 2000)
@@ -1945,7 +1985,7 @@ namespace NotchPeninsula
             // ---- 3. 其它效果 (淡入/音频柱) ----
             double uptime = (frameNow - _appStartTime).TotalSeconds;
             float startupProgress = 1f;
-            if (AnimationProfile.AnimationsEnabled && uptime < 0.6)
+            if (uptime < 0.6)
             {
                 double t = uptime / 0.6;
                 double invT = 1.0 - t;
@@ -2593,6 +2633,13 @@ namespace NotchPeninsula
 
         private IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
+            // 插件更新提醒的协议动作（Toast 按钮 / nps:// 唤起）：第二个进程广播过来，这里接手。
+            if (PluginUpdateWatcher.IsActionMessage(msg))
+            {
+                PluginUpdateWatcher.HandleAction(Win32.Low32(wParam));
+                return IntPtr.Zero;
+            }
+
             switch (msg)
             {
                 case Win32.WM_HOTKEY:
@@ -3467,7 +3514,7 @@ namespace NotchPeninsula
 
         /// <summary>静默缩放动画时长（岛的出现 / 消失统一 0.5s，toast 也走这一条）。</summary>
         /// <remarks>参数与语义的完整口径见 Core/LiveWindowHost.cs 顶部的「动画总表」。</remarks>
-        private static double SilentScaleDurationSeconds => AnimationProfile.Duration(0.50);
+        private static double SilentScaleDurationSeconds => 0.50;   // 同上：岛体不跟动画档位
 
         /// <summary>
         /// 启动首帧还没落地：这一帧直接把缩放写成目标值，不播放大 / 缩小动画。

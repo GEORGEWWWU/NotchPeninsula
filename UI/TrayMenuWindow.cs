@@ -35,6 +35,7 @@ namespace NotchPeninsula
         private enum MenuAction
         {
             Header,
+            OpenMarketUpdates,
             OpenSettings,
             WakeIsland,
             ToggleAutoStart,
@@ -113,6 +114,18 @@ namespace NotchPeninsula
                 Text = "NPS v" + FormatVersion(),
                 Enabled = false            // 灰色标题：HitTest 跳过 Enabled=false，天然不可点
             });
+
+            // 插件更新横幅：有可更新插件才出现（渠道关掉 → Count 为 0 → 不出现，菜单高度自然收缩）。
+            int updates = PluginUpdateWatcher.MenuCount;
+            if (updates > 0)
+            {
+                _items.Add(new MenuItem
+                {
+                    Action = MenuAction.OpenMarketUpdates,
+                    Text = $"当前有 {updates} 个插件需要更新"
+                });
+            }
+
             _items.Add(new MenuItem { Action = MenuAction.OpenSettings, Text = "打开设置" });
             // 静默模式下岛由「重要信息 / 媒体」自动控制，手动唤回没有意义 —— 与设置页把
             // 「自动隐藏 / 唤出灵动岛」置灰同一口径。菜单每次右键都重建，构造时判断即时生效。
@@ -369,6 +382,7 @@ namespace NotchPeninsula
             DisposePaint(ref _borderPaint);
             DisposePaint(ref _hoverPaint);
             DisposePaint(ref _separatorPaint);
+            DisposePaint(ref _dynamicBannerPaint);
             try { _typeface?.Dispose(); } catch { }
             _typeface = null;
         }
@@ -550,6 +564,12 @@ namespace NotchPeninsula
                     _onOpenSettings?.Invoke();
                     break;
 
+                case MenuAction.OpenMarketUpdates:
+                    // 点横幅 = 打开插件市场页（角标 / 一键更新仍在那里）。
+                    RequestDismiss();
+                    PluginUpdateWatcher.OpenMarket();
+                    break;
+
                 case MenuAction.WakeIsland:
                     RequestDismiss();
                     _onWakeIsland?.Invoke();
@@ -674,6 +694,9 @@ namespace NotchPeninsula
 
             canvas.Flush();
             UpdateLayeredContent();
+
+            // 横幅文字超宽：跑马灯要一直走，收尾再要一帧（菜单一关就自然停）。
+            if (_bannerOverflow) RequestRender();
         }
 
         private bool EnsureRenderBuffer()
@@ -748,6 +771,54 @@ namespace NotchPeninsula
             _pBits = IntPtr.Zero;
         }
 
+        // ---- 更新横幅 ----
+        // 橘色 22% 透明度的胶囊，文字超宽时以 26px/s 跑马灯。跑马灯靠重排一帧驱动，
+        // 所以绘制时把「这一帧是否溢出」记下来，Render 收尾据此决定要不要继续要帧。
+        private static readonly SKColor COLOR_BANNER_FILL = new SKColor(245, 166, 35, 56);
+        private static readonly SKColor COLOR_BANNER_HOVER = new SKColor(245, 166, 35, 88);
+        private static readonly SKColor COLOR_BANNER_TEXT = new SKColor(245, 176, 65);
+        private bool _bannerOverflow;
+
+        private void DrawUpdateBanner(SKCanvas canvas, SKRect rect, MenuItem item)
+        {
+            bool hovered = _hoveredIndex >= 0 && _hoveredIndex < _items.Count && _items[_hoveredIndex] == item;
+            _dynamicBannerPaint ??= new SKPaint { IsAntialias = true };
+            _dynamicBannerPaint.Color = hovered ? COLOR_BANNER_HOVER : COLOR_BANNER_FILL;
+            canvas.DrawRoundRect(rect, 6f, 6f, _dynamicBannerPaint);
+
+            _textPaint!.TextSize = TEXT_SIZE - 0.5f;
+            _textPaint.Color = COLOR_BANNER_TEXT;
+            float baseline = rect.MidY - (_textPaint.FontMetrics.Ascent + _textPaint.FontMetrics.Descent) / 2f;
+
+            const float padX = 10f;
+            float maxW = rect.Width - padX * 2f;
+            float textW = _textPaint.MeasureText(item.Text);
+
+            canvas.Save();
+            canvas.ClipRect(rect);
+            if (textW <= maxW)
+            {
+                _bannerOverflow = false;
+                canvas.DrawText(item.Text, rect.Left + padX, baseline, _textPaint);
+            }
+            else
+            {
+                _bannerOverflow = true;
+                const float gap = 30f, speed = 26f;   // px/s
+                float cycle = textW + gap;
+                float off = Environment.TickCount64 / 1000f * speed % cycle;
+                float x0 = rect.Right - off;
+                canvas.DrawText(item.Text, x0, baseline, _textPaint);
+                canvas.DrawText(item.Text, x0 + cycle, baseline, _textPaint);
+            }
+            canvas.Restore();
+
+            _textPaint.TextSize = TEXT_SIZE;
+            _textPaint.Color = COLOR_TEXT;
+        }
+
+        private SKPaint? _dynamicBannerPaint;
+
         private void DrawItems(SKCanvas canvas)
         {
             for (int i = 0; i < _items.Count; i++)
@@ -762,6 +833,12 @@ namespace NotchPeninsula
                 }
 
                 var rect = item.HitRect;
+
+                if (item.Action == MenuAction.OpenMarketUpdates)
+                {
+                    DrawUpdateBanner(canvas, rect, item);
+                    continue;
+                }
 
                 if (i == _hoveredIndex && item.Enabled)
                     canvas.DrawRoundRect(rect, HOVER_RADIUS, HOVER_RADIUS, _hoverPaint);

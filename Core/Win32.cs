@@ -421,6 +421,9 @@ namespace NotchPeninsula
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
 
         [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint pdwAffinity);
+
+        [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
         [DllImport("gdi32.dll")]
@@ -496,6 +499,11 @@ namespace NotchPeninsula
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+        // 广播目标：PostMessage 到它 = 发给当前会话里所有顶层窗口（协议唤起用它把动作交给已运行实例）。
+        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint RegisterWindowMessage(string lpString);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOMOVE_NOSIZE = 0x0001 | 0x0002;

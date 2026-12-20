@@ -102,9 +102,10 @@ namespace NotchPeninsula
                 if (!hide) return true;
                 var persistentHwnd = NotchWindow.InstanceHandle;
                 if (persistentHwnd == IntPtr.Zero) return false;
-                // 抓屏线程每轮都会来问一次。贴成功过就记住房柄直接放行，
-                // 窗口重建后句柄变化会自动重新贴；失败则每轮重试（留给用户/系统状态变化的机会）。
-                if (persistentHwnd == _captureAffinityHwnd) return true;
+                // 抓屏线程每轮都会来问一次。句柄没变**不等于**亲和性还在：DWM 重启、显示模式切换、
+                // 别的程序重设亲和性都会把它悄悄清掉，而缓存还认为「已贴上」→ 抓屏又把岛体拍进玻璃，
+                // 这就是「有时玻璃里出现岛体自身」的来源。所以每轮都问一次真实值（一个 syscall）。
+                if (persistentHwnd == _captureAffinityHwnd && IsAffinityPinned(persistentHwnd)) return true;
                 bool pinned;
                 lock (CaptureAffinityLock)
                     pinned = Win32.SetWindowDisplayAffinity(persistentHwnd, Win32.WDA_EXCLUDEFROMCAPTURE);
@@ -113,6 +114,7 @@ namespace NotchPeninsula
                     _captureAffinityHwnd = persistentHwnd;
                     return true;
                 }
+                _captureAffinityHwnd = IntPtr.Zero;
                 return false;
             }
             if (hide && (!IslandGlassFamily || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)))
@@ -128,6 +130,14 @@ namespace NotchPeninsula
         internal static void EnsureVisibleInCapture()
         {
             if (!_hideIslandFromCapture || !IslandLiquidRust) SetCaptureHide(false);
+        }
+
+        /// <summary>句柄当前的抓屏排除亲缘性是否真的是「排除」。</summary>
+        private static bool IsAffinityPinned(IntPtr hwnd)
+        {
+            lock (CaptureAffinityLock)
+                return Win32.GetWindowDisplayAffinity(hwnd, out uint affinity)
+                       && affinity == Win32.WDA_EXCLUDEFROMCAPTURE;
         }
 
         public static int ThemeMode
@@ -264,9 +274,20 @@ namespace NotchPeninsula
             get => MediaBackgroundNeedsAcrylic ? 1 : _materialIndex;
             set
             {
+                int previous = _materialIndex;
                 _materialIndex = value == 2 ? 4 : Math.Clamp(value, 0, 4);
                 // 切到玻璃系材质的同时把主题钉死为「自动」（设置页里该控件也随之置灰）。
                 if (IslandGlassFamily) ThemeMode = 2;
+                // 材质真的换了：玻璃合成缓存 + 背板全部作废。
+                // 重制版的合成结果按「背板版本 + 几何」缓存，窗口/桌面都没动时会一直复用上一张；
+                // 而切换那一瞬间抓到的背板很可能还带着岛体自身（亲和性/DWM 重合成还没生效），
+                // 于是玻璃里会永久叠着一层岛体（用户实测：插件背景 → 重制版后一直重影）。
+                // 作废缓存 + 让抓屏线程重抓一帧，是唯一能自愈的入口。
+                if (previous != _materialIndex)
+                {
+                    LiquidRustRenderer.InvalidateComposeCache();
+                    IslandBackdrop.Expire();
+                }
                 // 「截图隐藏岛」设置跨材质切换保留；只在重制版下真正生效。
                 // 切走时恢复窗口可见（否则岛体永久不可见但设置页看不到开关），
                 // 切回来时重新应用隐藏，用户无需再点一次。

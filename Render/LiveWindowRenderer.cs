@@ -33,8 +33,8 @@ public static class LiveWindowRenderer
     /// <summary>气泡的隐形命中底（alpha≈2，肉眼看不见但吃鼠标），见 DrawBubble 里的说明。</summary>
     private static readonly SKPaint _hitFillPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
     private static readonly SKPath _clipPath = new();
-    // 气泡进度环带（外圆 - 内圆，EvenOdd）：材质只铺在这一圈，环内内容区保持透明。
-    private static readonly SKPath _ringPath = new();
+    // 气泡整圆底（材质铺满整颗圆）：内容区不再是透明的，必须有自己的底。
+    private static readonly SKPath _discPath = new();
     // 液体颈：_neckPath = 闭合区域（填色 + 气泡差集裁切），_lipPath = 两条水腰线（描边）。
     private static readonly SKPath _neckPath = new();
     private static readonly SKPath _lipPath = new();
@@ -315,20 +315,29 @@ public static class LiveWindowRenderer
             canvas.DrawCircle(cx, cy, r, _hitFillPaint);
         }
 
-        if (!noProgress)
+        // 气泡底：**整颗圆**都要铺用户选的材质（实体纯色 / 亚克力背板 / 液态玻璃族）。
+        // 之前材质只铺在「进度条那一圈」环带上，内容区完全透明 → 用户看到的就是「气泡没有底，
+        // 文字直接浮在桌面上」。这里把底扩成整圆，进度弧仍然只画外圈那一段。
+        if (r >= 2f)
         {
-            // 材质只铺在「进度条那一圈」的环带上（外圆 r，内圆 contentClipR）：气泡不再有整块底。
-            // 实体材质 = 原来的纯色环；亚克力 / 玻璃 = 真实背景材质直接接进这道进度环。
-            _ringPath.Rewind();
-            _ringPath.FillType = SKPathFillType.EvenOdd;
-            _ringPath.AddCircle(cx, cy, r);
-            _ringPath.AddCircle(cx, cy, contentClipR);
-            int ringDepth = canvas.SaveCount;
+            int discDepth = canvas.SaveCount;
             try
             {
                 canvas.Save();
-                canvas.ClipPath(_ringPath, SKClipOperation.Intersect, true);
-                if (!DrawBubbleMaterial(canvas, rect, cx, cy, r, alpha))
+                _discPath.Rewind();
+                _discPath.AddCircle(cx, cy, r);
+                canvas.ClipPath(_discPath, SKClipOperation.Intersect, true);
+
+                if (Renderer.IslandGlassFamily)
+                {
+                    // 旧液态玻璃与「液态玻璃重制版」共用：真实桌面背板 + 玻璃涂层。
+                    float scaledRadius = r * scale;
+                    var sampleRect = new SKRect(cx - scaledRadius, cy - scaledRadius, cx + scaledRadius, cy + scaledRadius);
+                    var drawRect = new SKRect(cx - r, cy - r, cx + r, cy + r);
+                    bool drawn = DrawGlassBackdrop(canvas, sampleRect, drawRect, alpha);
+                    GlassMaterial.DrawCoating(canvas, _discPath, lightBubble, alpha, drawn);
+                }
+                else if (!DrawBubbleMaterial(canvas, rect, cx, cy, r, alpha))
                 {
                     SKColor baseColor = lightBubble ? SKColors.White : DarkBubbleColor;
                     _fillPaint.Color = WithOpacity(baseColor, alpha * (lightBubble ? BubbleLightAlpha : BubbleDarkAlpha));
@@ -337,10 +346,13 @@ public static class LiveWindowRenderer
             }
             finally
             {
-                RestoreTo(canvas, ringDepth);
+                RestoreTo(canvas, discDepth);
             }
+        }
 
-            // 进度条：只画进度弧本身，不再有整圈淡轨道（那是进度条的「底」，用户要求去掉背景）。
+        if (!noProgress)
+        {
+            // 进度条：只画进度弧本身，圆环底已经由上面那块整圆材质承担。
             DrawProgressArc(canvas, in item, cx, cy, trackR, bandW, alpha);
         }
 

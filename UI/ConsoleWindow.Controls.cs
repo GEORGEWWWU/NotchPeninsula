@@ -27,7 +27,11 @@ namespace NotchPeninsula
             => hovered && (Win32.GetKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
 
         private void DrawSettingsCard(SKCanvas canvas, SKRect rect)
-            => canvas.DrawRoundRect(rect, SettingsCardRadius, SettingsCardRadius, _cardBg);
+        {
+            // 切页交错动效要按卡片逐张贴回去：这里按绘制顺序登记卡片矩形（仅动画期间登记）。
+            if (_collectPageCards && rect.Width > 2f && rect.Height > 2f) _pageCards.Add(rect);
+            canvas.DrawRoundRect(rect, SettingsCardRadius, SettingsCardRadius, _cardBg);
+        }
 
         private void DrawControlSurface(SKCanvas canvas, SKRect rect, bool hovered, bool enabled = true,
             bool focused = false, bool selected = false)
