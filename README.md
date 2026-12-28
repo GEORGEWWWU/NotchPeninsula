@@ -38,7 +38,7 @@
 
 🔗 项目链接：[https://github.com/GEORGEWWWU/Wacisland](https://github.com/GEORGEWWWU/Wacisland)
 
-👉 Wacisland 处于初期开发阶段，还处于可用但不稳定的状态，想尝鲜的朋友可以试试，但需要稳定的朋友还请慢慢关注这个新项目。
+👉 Wacisland 已经进入稳定阶段，并正准备开放插件市场，若您需要更流畅的体验和更低的资源占用，可以试试 Wacisland 。
 
 **当然，NotchPeninsula 作为第二代灵动岛，它拥有强大的插件系统，并兼容岛仔 JS 插件，本项目也会一直维护、优化，欢迎体验！**
 
