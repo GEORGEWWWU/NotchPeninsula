@@ -638,18 +638,33 @@ namespace NotchPeninsula
             return new GpuDescriptorHandle { Ptr = handle.Ptr + (ulong)step * index };
         }
 
+        private const int DXGI_FORMAT_R32_TYPELESS = 39;
+        private const uint D3D12_BUFFER_SRV_FLAG_RAW = 1;
+
         /// <summary>
-        /// 结构化/原始缓冲的 SRV。stride=0 表示按 R32 原始视图（shader 里用 Load4 读，等价于 uint4）。
+        /// ByteAddressBuffer（原始 R32 视图）的 SRV：naga 转译的 glass_vs/glass_ps 将 t0/t1/t4 声明为
+        /// ByteAddressBuffer（PSV0 = SRVRaw）。D3D12 规范要求 Raw Buffer SRV 必须使用
+        /// Format=DXGI_FORMAT_R32_TYPELESS、StructureByteStride=0、Flags=D3D12_BUFFER_SRV_FLAG_RAW、
+        /// NumElements=总字节数/4；若写成 StructuredBuffer（Format=UNKNOWN, stride>0, Flags=0），
+        /// NVIDIA 等严格遵循 D3D12 规范的驱动会判定描述符非法并读出全 0，导致玻璃 Pass 绘制 0 像素。
         /// </summary>
         public static void CreateSrvBuffer(IntPtr resource, uint numElements, uint stride, CpuDescriptorHandle handle)
         {
             if (!_inited || resource == IntPtr.Zero) return;
+            uint totalBytes = stride > 0 ? numElements * stride : numElements * 4;
+            uint rawElements = Math.Max(1u, (totalBytes + 3u) / 4u);
             var desc = new ShaderResourceViewDesc
             {
-                Format = 0,                       // DXGI_FORMAT_UNKNOWN，缓冲视图必须为 UNKNOWN
+                Format = DXGI_FORMAT_R32_TYPELESS,
                 ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                 Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                Union = new SrvUnion { FirstElement = 0, NumElements = numElements, StructureByteStride = stride, Flags = 0 },
+                Union = new SrvUnion
+                {
+                    FirstElement = 0,
+                    NumElements = rawElements,
+                    StructureByteStride = 0,
+                    Flags = D3D12_BUFFER_SRV_FLAG_RAW,
+                },
             };
             Device_CreateShaderResourceView(_device, resource, &desc, handle);
         }
